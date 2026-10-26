@@ -12,14 +12,11 @@ module Felix.Checking.Elaboration
     , concreteTypeCoreType
     , ElaborationState
     , Elaborate
-    , ResolvedStructureApplication(..)
     , AssertableStructureApplication(..)
     , structureAnnotationPredicate
     , structureAnnotationArguments
-    , initialBindingElaborationState
     , beginAbbreviationExpansion
     , elaborationExpansionAllowance
-    , initialStructureElaborationState
     , initialElaborationStateLowering
     , setElaborationDefinitionProvider
     , initializeDefinitionElaboration
@@ -49,6 +46,7 @@ module Felix.Checking.Elaboration
     , annotateBinderContext
     , binderIndices
     , binderStructures
+    , extendSourceElaborationContext
     , compileIntroducedVariable
     , applyStructureAnnotation
     , checkEnvelopeProposition
@@ -236,6 +234,7 @@ module Felix.Checking.Elaboration
 import Base hiding (Empty)
 
 import Felix.Checking.Structure.Schema qualified as Schema
+import Felix.Checking.Structure.Schema (StructureLayout(..), StructureRefinement(..))
 import Felix.Checking.Structure.Predicate qualified as StructurePredicate
 import Felix.Checking.Structure.Interface qualified as StructureInterface
 import Felix.Checking.Structure.Environment qualified as StructureEnvironment
@@ -275,6 +274,7 @@ import Felix.Checking.Record qualified as Record
 import Felix.Checking.Semantic
 import Felix.Checking.SetConstruction
 import Felix.Checking.SourceTerm qualified as SourceTerm
+import Felix.Checking.SourceTerm (SourceType(..), sourceTypeCoreType)
 import Felix.Checking.SourceTemplate qualified as SourceTemplate
 
 import Data.Functor.Compose (Compose(..))
@@ -318,13 +318,20 @@ localIdValue (LocalId value) = value
 data ElaborationBinder = ElaborationBinder
     !LocalId
     !(Maybe Raw.VarSymbol)
-    !CoreType
-    !(Maybe ResolvedStructureApplication)
+    !BinderSource
 
-data ResolvedStructureApplication = ResolvedStructureApplication
-    !Schema.StructurePhrase
-    !(Map.Map Raw.StructSymbol (FieldId, ObjectId))
-    ![CompiledSourceTerm]
+-- A structure type guides vocabulary; only an explicit receiver designation
+-- participates in implicit operations and carrier shorthand.
+data BinderSource
+    = ValueBinder !SourceType
+    | StructureReceiver !StructureLayout
+
+binderSourceType :: BinderSource -> SourceType
+binderSourceType (ValueBinder sourceType) = sourceType
+binderSourceType (StructureReceiver layout) = StructureType (StructureWithSchema layout)
+
+binderCoreType :: BinderSource -> CoreType
+binderCoreType = sourceTypeCoreType . binderSourceType
 
 -- | One active designated receiver, kept distinct from the field or
 -- contextual resource selected from it.  Receiver identity is the binder
@@ -333,12 +340,16 @@ data ResolvedStructureApplication = ResolvedStructureApplication
 data StructureReceiverCandidate selected = StructureReceiverCandidate
     !Natural
     !Text
-    !ResolvedStructureApplication
+    !StructureLayout
     !selected
 
 data AssertableStructureApplication = AssertableStructureApplication
-    !ResolvedStructureApplication
     !StructurePredicate.PendingStructureRegistration
+    ![CompiledSourceTerm]
+
+structureAnnotationLayout :: AssertableStructureApplication -> StructureLayout
+structureAnnotationLayout (AssertableStructureApplication registration _) =
+    Schema.resolvedSchemaLayout (StructurePredicate.pendingStructureSchema registration)
 
 data ResolvedStructureAggregate = ResolvedStructureAggregate
     !Location
@@ -347,7 +358,7 @@ data ResolvedStructureAggregate = ResolvedStructureAggregate
 
 data LocalGlobalDefinition
     = LocalObjectReference !AssertedObject
-    | LocalTransparentExpansion !AssertedObject
+    | LocalTransparentExpansion !AssertedObject !(Maybe (StructureRefinement StructureId))
     | LocalRecursiveResults !Natural ![Natural] ![(Natural, Natural)] !CoreType
 
 -- | The active nearest-first binders of one elaboration scope, together with
@@ -828,9 +839,9 @@ prepareFormationAliasSource identity body equality ordinal location context = do
     (binderType, outerBinders) <-
         case context of
             ElaborationContext
-                    (ElaborationBinder actual _variable coreType _structure : rest)
+                    (ElaborationBinder actual _variable source : rest)
                     _overrides _scope
-                | actual == identity -> Right (coreType, rest)
+                | actual == identity -> Right (binderCoreType source, rest)
             _ -> Left "a local alias is not the nearest context binder"
     unless (binderType == TySet && SourceTerm.sourceTermOccurrenceType body == TySet)
         (Left "a notion alias must denote a set")
@@ -842,7 +853,7 @@ prepareFormationAliasSource identity body equality ordinal location context = do
             index <- case bodyRoot of
                 CBound candidate -> Just candidate
                 _ -> Nothing
-            ElaborationBinder previousIdentity _variable _type _structure <-
+            ElaborationBinder previousIdentity _variable _source <-
                 nth index outerBinders
             find (hasIdentity previousIdentity) aliases
     (rootInOuter, chainInOuter) <-
@@ -889,8 +900,8 @@ prepareFormationAliasSource identity body equality ordinal location context = do
         actual == expected
 
     supportOf binders = Vector.fromList
-        [ (localIdentity, coreType)
-        | ElaborationBinder localIdentity _variable coreType _structure <- binders
+        [ (localIdentity, binderCoreType source)
+        | ElaborationBinder localIdentity _variable source <- binders
         ]
 
     alignSourceTerm current source root = do
@@ -1547,44 +1558,24 @@ extendTypedElaborationContext
     :: NonEmpty (LocalId, Raw.VarSymbol, CoreType)
     -> ElaborationContext
     -> Either ElaborationError ElaborationContext
-extendTypedElaborationContext additions
-        (ElaborationContext initial overrides scope) = do
+extendTypedElaborationContext additions = extendSourceElaborationContext
+    ((\(identity, variable, coreType) -> (identity, variable, UnrefinedType coreType)) <$> additions)
+
+extendSourceElaborationContext
+    :: NonEmpty (LocalId, Raw.VarSymbol, SourceType)
+    -> ElaborationContext
+    -> Either ElaborationError ElaborationContext
+extendSourceElaborationContext additions (ElaborationContext initial overrides scope) = do
     binders <- foldM add initial (toList additions)
     pure (ElaborationContext binders overrides scope)
   where
-    add binders (identity, variable, coreType)
-        | any (sameVariable variable) binders =
+    add binders (identity, variable, sourceType)
+        | any (\(ElaborationBinder _ existing _) -> existing == Just variable) binders =
             Left (ElaborationDuplicateLocalBinder (locate variable) variable)
-        | any (sameIdentity identity) binders =
+        | any (\(ElaborationBinder existing _ _) -> existing == identity) binders =
             Left (ElaborationDuplicateLocalIdentity (locate variable) identity)
-        | otherwise =
-            Right
-                (ElaborationBinder
-                    identity
-                    (Just variable)
-                    coreType
-                    Nothing
-                    : (weakenBinderAnnotation 1 <$> binders))
-
-    sameVariable variable (ElaborationBinder _identity existing _coreType _structure) =
-        existing == Just variable
-
-    sameIdentity identity (ElaborationBinder existing _variable _coreType _structure) =
-        existing == identity
-
-    weakenBinderAnnotation amount
-            (ElaborationBinder identity variable coreType annotation) =
-        ElaborationBinder identity variable coreType
-            (weakenStructureAnnotation amount <$> annotation)
-
-weakenStructureAnnotation
-    :: Natural
-    -> ResolvedStructureApplication
-    -> ResolvedStructureApplication
-weakenStructureAnnotation amount
-        (ResolvedStructureApplication phrase fields arguments) =
-    ResolvedStructureApplication phrase fields
-        (SourceTerm.shiftCanonicalSourceTermOccurrence amount 0 <$> arguments)
+        | otherwise = Right
+            (ElaborationBinder identity (Just variable) (ValueBinder sourceType) : binders)
 
 -- | Add one proof-owned binder which deliberately has no source-resolvable
 -- spelling.  This is used for a nameless singular witness; it participates in
@@ -1607,19 +1598,14 @@ extendTypedAnonymousElaborationContext binderType identity
     | otherwise =
         Right
             (ElaborationContext
-                ( ElaborationBinder identity Nothing binderType Nothing
-                    : (weakenAnonymousAnnotation <$> binders)
+                ( ElaborationBinder identity Nothing (ValueBinder (UnrefinedType binderType))
+                    : binders
                 )
                 overrides
                 scope)
   where
-    sameIdentity (ElaborationBinder existing _variable _coreType _structure) =
+    sameIdentity (ElaborationBinder existing _variable _source) =
         existing == identity
-
-    weakenAnonymousAnnotation
-            (ElaborationBinder existing variable coreType annotation) =
-        ElaborationBinder existing variable coreType
-            (weakenStructureAnnotation 1 <$> annotation)
 
 datatypeElaborationEnvironment
     :: CheckedObjectClosure
@@ -1670,8 +1656,8 @@ elaborationContextSupport
 elaborationContextSupport
         (ElaborationContext binders _overrides _scope) =
     Vector.fromList
-        [ (identity, coreType)
-        | ElaborationBinder identity _variable coreType _structure <- binders
+        [ (identity, binderCoreType source)
+        | ElaborationBinder identity _variable source <- binders
         ]
 
 elaborationContextIndex
@@ -1684,7 +1670,7 @@ elaborationContextIndex variable
   where
     go _index [] =
         Nothing
-    go index (ElaborationBinder _identity candidate _coreType _structure : rest)
+    go index (ElaborationBinder _identity candidate _source : rest)
         | candidate == Just variable = Just index
         | otherwise = go (index + 1) rest
 
@@ -1697,9 +1683,10 @@ projectProofElaborationContext
     -> [(Natural, Natural, ScopedCheckedCore ObjectId)]
     -> ElaborationContext -> FormationScopePreparation ElaborationContext
 projectProofElaborationContext hidden allowed projections context@(ElaborationContext binders overrides scope) = do
-    let hide (ElaborationBinder identity variable coreType annotation)
-            | identity == hidden = ElaborationBinder identity Nothing coreType Nothing
-            | otherwise = ElaborationBinder identity variable coreType annotation
+    let hide (ElaborationBinder identity variable source)
+            | identity == hidden = ElaborationBinder identity Nothing
+                (ValueBinder (binderSourceType source))
+            | otherwise = ElaborationBinder identity variable source
         initial = ElaborationContext (hide <$> binders) overrides emptyFormationScope
         keep = \case
             FormationFromProofLocal ordinal _ -> ordinal `Set.member` allowed
@@ -2026,7 +2013,7 @@ data CompiledHeaderRow = CompiledHeaderRow
 -- after every row in this batch has crossed the checked-proposition boundary.
 data CompiledHeaderBatch = CompiledHeaderBatch
     ![CompiledHeaderRow]
-    !(Map.Map Natural ResolvedStructureApplication)
+    !(Map.Map Natural StructureLayout)
 
 compiledHeaderBatchRows :: CompiledHeaderBatch -> [CompiledHeaderRow]
 compiledHeaderBatchRows (CompiledHeaderBatch rows _designations) = rows
@@ -2140,8 +2127,8 @@ data SourceTermPresentation
     | LocatedSourceTerm !Location
     deriving stock (Show, Eq)
 
--- | Compiled Core with its inferred source sort and diagnostic presentation,
--- awaiting the surrounding scoped-Core sealing boundary.  Core and sort are
+-- | Compiled Core with its source type and diagnostic presentation,
+-- awaiting the surrounding scoped-Core sealing boundary.  Core and type are
 -- strict; presentation is intentionally lazy so successful or uncontracted
 -- occurrences do not render source text.  A formation diagnostic demands only
 -- its selected operands.
@@ -2289,8 +2276,6 @@ data ElaborationError
     | ElaborationFixedSemanticCollision !Location !SemanticGlobalKey
     | ElaborationGlobalAlreadyVisible !Location !SemanticGlobalKey
     | ElaborationGlobalNotVisible !Location !SemanticGlobalKey
-    | ElaborationAdjectiveReadingAmbiguous
-        !Location !(NonEmpty SemanticGlobalKey)
     | ElaborationFormationRequirementMissing
         !Location !FormationRequirementFailure
     | ElaborationFormationReplayFailed
@@ -2391,7 +2376,6 @@ elaborationErrorLocation = \case
     ElaborationFixedSemanticCollision location _key -> location
     ElaborationGlobalAlreadyVisible location _key -> location
     ElaborationGlobalNotVisible location _key -> location
-    ElaborationAdjectiveReadingAmbiguous location _keys -> location
     ElaborationFormationRequirementMissing location _requirement -> location
     ElaborationFormationReplayFailed location _failure -> location
     ElaborationFormationSearchFailed location _failure -> location
@@ -2498,8 +2482,6 @@ renderElaborationError = \case
         at location <> "the global " <> shown key <> " is already declared"
     ElaborationGlobalNotVisible location key ->
         at location <> "the global " <> shown key <> " is not visible"
-    ElaborationAdjectiveReadingAmbiguous location keys ->
-        at location <> renderAdjectiveReadingAmbiguity keys
     ElaborationFormationRequirementMissing location failure ->
         at location <> renderFormationRequirementFailure failure
     ElaborationFormationReplayFailed location
@@ -2703,13 +2685,72 @@ renderElaborationError = \case
     shown :: Show value => value -> Text
     shown = Text.pack . show
 
-newtype BinderStack = BinderStack [CoreType]
+newtype BinderStack = BinderStack {binderStackSources :: [BinderSource]}
 
 binderStackTypes :: BinderStack -> [CoreType]
-binderStackTypes (BinderStack types) = types
+binderStackTypes = fmap binderCoreType . binderStackSources
 
 binderStackDepth :: BinderStack -> Natural
-binderStackDepth = fromIntegral . length . binderStackTypes
+binderStackDepth = fromIntegral . length . binderStackSources
+
+binderStackStructures :: BinderStack -> Map.Map Natural StructureLayout
+binderStackStructures (BinderStack binders) = Map.fromList
+    [(index, layout) | (index, StructureReceiver layout) <- zip [0..] binders]
+
+setBinderSource :: Natural -> BinderSource -> BinderStack -> BinderStack
+setBinderSource index source (BinderStack binders) = BinderStack (replace index binders)
+  where
+    replace 0 (_ : rest) = source : rest
+    replace n (binder : rest) = binder : replace (n - 1) rest
+    replace _ [] = impossible "a source binder index escaped its lexical scope"
+
+lexicalStructures :: LexicalScope -> Map.Map Natural StructureLayout
+lexicalStructures = binderStackStructures . lexicalBinderStack
+
+-- No proof search or equality lookup participates in source typing. The
+-- context keeps declared descriptors; this projection is rebuilt at entry and
+-- bracketed when a checked source guard becomes available.
+refineBinderStack
+    :: Vector (LocalId, CoreType) -> [FormationPremiseSource]
+    -> BinderStack -> Either Text BinderStack
+refineBinderStack support sources initial = foldM refineSource initial sources
+  where
+    types = binderStackTypes initial
+    refineSource stack (FormationPremiseSource sourceSupport proposition evidence _) = do
+        parent <- alignFormationSource types support sourceSupport proposition
+        foldM (refineAtom parent) stack (SourceEvidence.directAtoms evidence)
+    refineAtom parent stack (path, original) = do
+        atom <- alignFormationAssertion types
+            (mapSourceNotionAssertionPath (appendConjunctionPath path) original)
+        unless (projectConjunctionPath (sourceAssertionPath atom) (scopedCoreTerm parent)
+                == Just (scopedCoreTerm (sourceAssertionFormula atom)))
+            (Left "a structure refinement does not project its retained source")
+        let subject = case sourceAssertionAtom atom of
+                StructureAtomTemplate _ arguments -> fst <$> Vector.uncons arguments
+                ExactStructureAtomTemplate _ value -> Just value
+                _ -> Nothing
+        pure case scopedCoreTerm . SourceTerm.sourceTermOccurrenceCore <$> subject of
+            Just (CBound index)
+                | Just (ValueBinder (UnrefinedType TySet)) <- nth index (binderStackSources stack) ->
+                    setBinderSource index (ValueBinder (StructureType AnyStructure)) stack
+            _ -> stack
+
+refineSourceBinders :: FormationPremiseSource -> Elaborate ()
+refineSourceBinders source = do
+    current <- State.get
+    refined <- Except.liftEither (first
+        (ElaborationFormationScopeFailed (formationSourceLocation source) . FormationObservationScopeError)
+        (refineBinderStack (elaborationProofSupport current) [source]
+            (lexicalBinderStack (elaborationScope current))))
+    modifyLexicalScope (\scope -> scope {lexicalBinderStack = refined})
+
+withSourceRefinement :: FormationPremiseSource -> Elaborate result -> Elaborate result
+withSourceRefinement source action = do
+    outer <- State.gets (lexicalBinderStack . elaborationScope)
+    refineSourceBinders source
+    result <- action
+    modifyLexicalScope (\scope -> scope {lexicalBinderStack = outer})
+    pure result
 
 data FormationScope = FormationScope
     { formationScopeSources :: ![FormationPremiseSource]
@@ -3477,11 +3518,10 @@ notionQueryAdmitsOrigin consumer origin =
             _ -> False
 
 data LexicalScope = LexicalScope
-    { lexicalBinders :: !(Map.Map Raw.VarSymbol (Natural, CoreType))
+    { lexicalBinders :: !(Map.Map Raw.VarSymbol Natural)
     -- Authoritative nearest-first context, including anonymous and contextual
     -- binders which have no entry in the name map.
     , lexicalBinderStack :: !BinderStack
-    , lexicalStructures :: !(Map.Map Natural ResolvedStructureApplication)
     , lexicalContextualBinder :: !(Maybe Natural)
     -- The equality index belongs to this exact binder and guarded-premise scope.
     , lexicalFormationScope :: !FormationScope
@@ -3651,25 +3691,24 @@ initializeDefinitionElaboration
 initializeDefinitionElaboration binders parameterCount contextual =
     modifyLexicalScope \scope ->
         scope
-            { lexicalBinders = binders
+            { lexicalBinders = fst <$> binders
             , lexicalBinderStack =
                 BinderStack
-                    ( replicate (fromIntegral parameterCount) TySet
-                      <> [TySet | contextual]
-                    )
+                    (replicate (fromIntegral parameterCount + if contextual then 1 else 0)
+                        (ValueBinder (UnrefinedType TySet)))
             , lexicalContextualBinder =
                 if contextual then Just parameterCount else Nothing
             }
 
 setElaborationStructureAnnotation
     :: Natural
-    -> ResolvedStructureApplication
+    -> StructureLayout
     -> Elaborate ()
 setElaborationStructureAnnotation index annotation =
     modifyLexicalScope \scope ->
         scope
-            { lexicalStructures =
-                Map.insert index annotation (lexicalStructures scope)
+            { lexicalBinderStack = setBinderSource index
+                (StructureReceiver annotation) (lexicalBinderStack scope)
             }
 
 type Elaborate =
@@ -4123,11 +4162,7 @@ sealAndCommitHeaderBatch (CompiledHeaderBatch rows pending) = do
         unless (Map.null (Map.intersection existing pending))
             (impossible
                 "a checked structure header overwrote an active designation")
-        modifyLexicalScope \scope ->
-            scope
-                { lexicalStructures =
-                    Map.union pending (lexicalStructures scope)
-                }
+        traverse_ (uncurry setElaborationStructureAnnotation) (Map.toList pending)
     pure checked
   where
     sealRow (CompiledHeaderRow source variable location proposition) = do
@@ -4220,7 +4255,7 @@ withFormationSource source action = do
     prepared <- prepareFormationScopeHere (formationSourceLocation source)
         (extendFormationScope (binderStackTypes (lexicalBinderStack scope))
             (elaborationProofSupport current) source (lexicalFormationScope scope))
-    withFormationScope (const prepared) action
+    withSourceRefinement source (withFormationScope (const prepared) action)
 
 formationSourceLocation :: FormationPremiseSource -> Location
 formationSourceLocation (FormationPremiseSource _ _ views origin) = case origin of
@@ -4530,8 +4565,7 @@ elaborateDatatypeExpression
 elaborateDatatypeExpression
         (DatatypeElaborationEnvironment closure context) expression =
     Except.runExceptT do
-        initial <- Trans.lift
-            (initialElaborationStateLowering closure context)
+        initial <- initialElaborationStateLowering closure context
         elaborateExpressionFromState context expression initial
 
 elaborateExpressionFromState
@@ -5077,12 +5111,13 @@ elaborateClaimEnvelopeWithLocalTransparentObject
     :: Location
     -> SemanticGlobalKey
     -> AssertedObject
+    -> Maybe (StructureRefinement StructureId)
     -> [Raw.Asm]
     -> Raw.Stmt
     -> Declaration.LoweringDriver
         (Either ElaborationError ElaboratedClaimEnvelope)
 elaborateClaimEnvelopeWithLocalTransparentObject
-        location key asserted assumptions statement =
+        location key asserted refinement assumptions statement =
     case content of
         TransparentObjectContent{}
             | semanticGlobalKeyType key == Just actualType ->
@@ -5092,7 +5127,7 @@ elaborateClaimEnvelopeWithLocalTransparentObject
                         []
                         (Map.singleton
                             key
-                            (LocalTransparentExpansion asserted))
+                            (LocalTransparentExpansion asserted refinement))
                         emptyFormationScope)
                     assumptions
                     statement
@@ -5125,8 +5160,7 @@ elaborateClaimEnvelopeObservedFromContext
     -> Raw.Stmt
     -> Declaration.LoweringDriver (Either ElaborationError (ElaboratedClaimEnvelope, observation))
 elaborateClaimEnvelopeObservedFromContext observe localObject initial assumptions statement =
-    Except.runExceptT (prepareFormationContext (locate statement) initial)
-        >>= either (pure . Left) (discover [])
+    discover [] initial
   where
     discover variables context = do
         attempted <-
@@ -5181,14 +5215,14 @@ elaborateClaimAttempt
             , [CompiledHeaderAntecedent]
             , SourceEvidence SupportTermTemplate ScopedSourceNotionOccurrence
             , [ScopedSourceEqualityOccurrence]
-            , Map.Map Natural ResolvedStructureApplication
+            , Map.Map Natural StructureLayout
             , observation
             ))
 elaborateClaimAttempt observe localObject context assumptions statement =
     Except.runExceptT do
         initialElaboration <-
             prepareOwnerLocalElaborationState localObject context
-        (((antecedents, conclusion), observation), finalElaboration) <-
+        (((antecedents, conclusion), structures, observation), _finalElaboration) <-
             State.runStateT
                 (compileClaimHeaders 0 assumptions [])
                 initialElaboration
@@ -5211,7 +5245,7 @@ elaborateClaimAttempt observe localObject context assumptions statement =
             , antecedents
             , elaboratedPropositionEvidence conclusion
             , elaboratedPropositionEqualities conclusion
-            , lexicalStructures (elaborationScope finalElaboration)
+            , structures
             , observation
             )
   where
@@ -5221,9 +5255,10 @@ elaborateClaimAttempt observe localObject context assumptions statement =
                 >>= sealCompiledPropositionHere (locate statement)
         state <- State.get
         let scope = lexicalFormationScope (elaborationScope state)
-            ElaborationContext binders overrides _ = annotateBinderContext (lexicalStructures (elaborationScope state)) context
+            structures = lexicalStructures (elaborationScope state)
+            ElaborationContext binders overrides _ = annotateBinderContext structures context
             snapshot = ElaborationContext binders overrides scope
-        pure ((reverse reversed, conclusion), observe snapshot)
+        pure ((reverse reversed, conclusion), structures, observe snapshot)
     compileClaimHeaders sourceOrdinal (assumption : remaining) reversed = do
         batch <-
             compileHeaderAssumptionCompiled sourceOrdinal assumption
@@ -5284,41 +5319,19 @@ closeClaimBinders scoped =
                         "a checked claim binder could not be closed")
                     (closeScopedForall scoped))
 
-binderIndices
-    :: ElaborationContext
-    -> Map.Map Raw.VarSymbol (Natural, CoreType)
-binderIndices
-        (ElaborationContext binders _overrides _scope) =
-    Map.fromList
-        [ (variable, (fromIntegral index, coreType))
-        | (index, ElaborationBinder _identity (Just variable) coreType _structure) <-
-            zip [0 :: Int ..] binders
-        ]
+binderIndices :: ElaborationContext -> Map.Map Raw.VarSymbol Natural
+binderIndices (ElaborationContext binders _ _) = Map.fromList
+    [(variable, index) | (index, ElaborationBinder _ (Just variable) _) <- zip [0..] binders]
 
-binderStructures
-    :: ElaborationContext
-    -> Map.Map Natural ResolvedStructureApplication
-binderStructures
-        (ElaborationContext binders _overrides _scope) =
-    Map.fromList
-        [ (fromIntegral index, structure)
-        | (index, ElaborationBinder _identity _variable _coreType (Just structure)) <-
-            zip [0 :: Int ..] binders
-        ]
+binderSources :: ElaborationContext -> BinderStack
+binderSources (ElaborationContext binders _ _) = BinderStack
+    [source | ElaborationBinder _ _ source <- binders]
+
+binderStructures :: ElaborationContext -> Map.Map Natural StructureLayout
+binderStructures = binderStackStructures . binderSources
 
 binderTypes :: ElaborationContext -> [CoreType]
-binderTypes
-        (ElaborationContext binders _overrides _scope) =
-    [ coreType
-    | ElaborationBinder _identity _variable coreType _structure <- binders
-    ]
-
-initialElaborationState
-    :: CheckedObjectClosure
-    -> ElaborationContext
-    -> ElaborationState
-initialElaborationState closure context =
-    initialElaborationStateWithNaturalNumeralBasis Nothing closure context
+binderTypes = binderStackTypes . binderSources
 
 initialElaborationStateWithNaturalNumeralBasis
     :: Maybe Declaration.NaturalNumeralBasis
@@ -5329,8 +5342,7 @@ initialElaborationStateWithNaturalNumeralBasis basis closure context =
     ElaborationState
         { elaborationScope = LexicalScope
             { lexicalBinders = binderIndices context
-            , lexicalBinderStack = BinderStack (binderTypes context)
-            , lexicalStructures = binderStructures context
+            , lexicalBinderStack = binderSources context
             , lexicalContextualBinder = Nothing
             , lexicalFormationScope = formationScopeFromContext context
             }
@@ -5351,43 +5363,23 @@ initialElaborationStateWithNaturalNumeralBasis basis closure context =
 beginAbbreviationExpansion :: Elaborate ()
 beginAbbreviationExpansion = State.modify' (\state -> state {elaborationExpansionAllowance = Just formationMaximumExpansionWork})
 
-initialBindingElaborationState
-    :: CheckedObjectClosure
-    -> ElaborationState
-initialBindingElaborationState closure =
-    initialElaborationState closure emptyElaborationContext
-
-initialStructureElaborationState
-    :: CheckedObjectClosure
-    -> ElaborationContext
-    -> ElaborationState
-initialStructureElaborationState =
-    initialElaborationState
-
 initialElaborationStateLowering
     :: CheckedObjectClosure
     -> ElaborationContext
-    -> Declaration.LoweringDriver ElaborationState
+    -> ExceptT ElaborationError Declaration.LoweringDriver ElaborationState
 initialElaborationStateLowering closure context = do
-    basis <- Declaration.naturalNumeralBasisLowering
-    case basis of
-        Nothing ->
-            pure
-                (initialElaborationStateWithNaturalNumeralBasis
-                    Nothing closure context)
-        Just checked
-            | isJust
-                (lookupCheckedObjectContent
-                    (Declaration.naturalNumeralBasisObject checked)
-                    closure) ->
-                pure
-                    (initialElaborationStateWithNaturalNumeralBasis
-                        (Just checked) closure context)
-            | otherwise ->
-                liftIO
-                    (throwIO
-                        (Declaration.PlanningIntegrityError
-                            "the natural-numeral basis object is absent from the selected elaboration closure"))
+    prepared <- prepareFormationContext Nowhere context
+    basis <- Trans.lift Declaration.naturalNumeralBasisLowering
+    for_ basis \checked -> unless
+        (isJust (lookupCheckedObjectContent (Declaration.naturalNumeralBasisObject checked) closure))
+        (liftIO (throwIO (Declaration.PlanningIntegrityError
+            "the natural-numeral basis object is absent from the selected elaboration closure")))
+    stack <- Except.liftEither (first
+        (ElaborationFormationScopeFailed Nowhere . FormationObservationScopeError)
+        (refineBinderStack (elaborationContextSupport prepared)
+            (contextFormationSources prepared) (binderSources prepared)))
+    let initial = initialElaborationStateWithNaturalNumeralBasis basis closure prepared
+    pure initial {elaborationScope = (elaborationScope initial) {lexicalBinderStack = stack}}
 
 prepareInitialElaborationState
     :: ElaborationContext
@@ -5396,10 +5388,9 @@ prepareInitialElaborationState
         Declaration.LoweringDriver
         ElaborationState
 prepareInitialElaborationState context = do
-    prepared <- prepareFormationContext Nowhere context
     baseClosure <-
         Trans.lift Declaration.checkedObjectClosureLowering
-    Trans.lift (initialElaborationStateLowering baseClosure prepared)
+    initialElaborationStateLowering baseClosure context
 
 -- | A narrow single-object exception to committed visibility.  The
 -- declaration owner supplies one exact asserted object; extending the
@@ -5414,7 +5405,6 @@ prepareOwnerLocalElaborationState
         Declaration.LoweringDriver
         ElaborationState
 prepareOwnerLocalElaborationState localObject context = do
-    prepared <- prepareFormationContext Nowhere context
     baseClosure <-
         Trans.lift Declaration.checkedObjectClosureLowering
     closure <-
@@ -5430,18 +5420,18 @@ prepareOwnerLocalElaborationState localObject context = do
                     Except.liftEither
                         (first ElaborationProspectiveObjectInvalid
                             (extendObjectClosure baseClosure [asserted]))
-    Trans.lift (initialElaborationStateLowering closure prepared)
+    initialElaborationStateLowering closure context
 
 annotateBinderContext
-    :: Map.Map Natural ResolvedStructureApplication
+    :: Map.Map Natural StructureLayout
     -> ElaborationContext
     -> ElaborationContext
 annotateBinderContext structures
         (ElaborationContext binders overrides scope) =
     ElaborationContext
-        [ ElaborationBinder identity variable coreType
-            (Map.lookup (fromIntegral index) structures)
-        | (index, ElaborationBinder identity variable coreType _old) <-
+        [ ElaborationBinder identity variable
+            (maybe source StructureReceiver (Map.lookup (fromIntegral index) structures))
+        | (index, ElaborationBinder identity variable source) <-
             zip [0 :: Int ..] binders
         ]
         overrides
@@ -5630,7 +5620,9 @@ compileHostedConstructionDefinition
 compileHostedConstructionDefinition _location assumptions expression = do
     (_headers, _antecedents, body) <-
         compileHostedHeaders ConstructionHeaders assumptions
-            (const (fst <$> compileNamedSetExpressionWithSource expression))
+            (const do
+                (CompiledBody core construction _, source) <- compileNamedSetExpressionWithSource expression
+                pure (CompiledBody core construction (Just (CompiledTermBody source))))
     pure body
 
 -- Observe after result preparation, before the checked header guards leave
@@ -5644,7 +5636,7 @@ compileHostedSetTermDefinitionWithFormationObservation observe location assumpti
     (_headers, templates, _antecedents, body) <-
         compileHostedDefinitionHeaders location assumptions
             \antecedents -> do
-                (compiledBody, bodySource) <- compileBody
+                (CompiledBody core construction _, bodySource) <- compileBody
                 preparedResults <- traverse
                     (prepareDefinitionResults
                         location antecedents bodySource)
@@ -5653,7 +5645,8 @@ compileHostedSetTermDefinitionWithFormationObservation observe location assumpti
                     state
                         { elaborationPreparedDefinitionResults = preparedResults }
                 observation <- State.gets observe
-                pure (compiledBody, observation)
+                pure (CompiledBody core construction
+                    (if isNothing maybeResult then Just (CompiledTermBody bodySource) else Nothing), observation)
     State.modify' \state ->
         state
             { elaborationDefinitionContract =
@@ -6288,8 +6281,7 @@ compileHeaderAssumptionCompiled sourceOrdinal = \case
             resolveStructureAnnotation
                 (locate variables)
                 structure
-        let AssertableStructureApplication resolvedAnnotation _predicate =
-                annotation
+        let resolvedAnnotation = structureAnnotationLayout annotation
         subjects <- traverse compileIntroducedVariable variables
         indices <- traverse structureVariableIndex variables
         case firstDuplicate (toList variables) of
@@ -6433,29 +6425,25 @@ structureVariableIndex :: Raw.VarSymbol -> Elaborate Natural
 structureVariableIndex variable =
     maybe
         (impossible "an introduced structure variable is unbound")
-        (pure . fst)
+        pure
         =<< Map.lookup variable <$> State.gets (lexicalBinders . elaborationScope)
 
 structureSubjectBinderIndex :: Raw.Term -> Elaborate (Maybe Natural)
 structureSubjectBinderIndex = \case
     Raw.TermExpr (Raw.ExprVar variable) ->
-        fmap fst . Map.lookup variable <$> State.gets (lexicalBinders . elaborationScope)
+        Map.lookup variable <$> State.gets (lexicalBinders . elaborationScope)
     _ -> pure Nothing
 
 withTemporaryStructureAnnotation
     :: Natural
-    -> ResolvedStructureApplication
+    -> StructureLayout
     -> Elaborate value
     -> Elaborate value
 withTemporaryStructureAnnotation index annotation action = do
-    outer <- State.gets (lexicalStructures . elaborationScope)
-    modifyLexicalScope \scope ->
-        scope
-            { lexicalStructures =
-                Map.insert index annotation outer
-            }
+    outer <- State.gets (lexicalBinderStack . elaborationScope)
+    setElaborationStructureAnnotation index annotation
     result <- action
-    modifyLexicalScope \scope -> scope{lexicalStructures = outer}
+    modifyLexicalScope (\scope -> scope {lexicalBinderStack = outer})
     pure result
 
 compileIntroducedVariable
@@ -6514,12 +6502,7 @@ resolveStructureApplicationWith compileArgument location
     arguments <- traverse compileArgument rawArguments
     pure
         ( structure
-        , AssertableStructureApplication
-            (ResolvedStructureApplication
-                structurePhrase
-                (Declaration.resolvedStructureFields structure)
-                arguments)
-            registration
+        , AssertableStructureApplication registration arguments
         )
 
 resolveStructureAggregate
@@ -6681,32 +6664,30 @@ compileAnnotatedStructureAggregate location maybeSchema entries = do
 
 structureAnnotationPredicate :: AssertableStructureApplication -> ObjectId
 structureAnnotationPredicate
-        (AssertableStructureApplication _resolved registration) =
+        (AssertableStructureApplication registration _arguments) =
     StructurePredicate.pendingStructurePredicate registration
 
 structureAnnotationArguments
-    :: ResolvedStructureApplication
+    :: AssertableStructureApplication
     -> [CanonicalTerm ObjectId]
 structureAnnotationArguments
-        (ResolvedStructureApplication _ _ arguments) =
+        (AssertableStructureApplication _registration arguments) =
     compiledSourceTermCore <$> arguments
 
 structureAnnotationField
     :: Raw.StructSymbol
-    -> ResolvedStructureApplication
+    -> StructureLayout
     -> Maybe (FieldId, ObjectId)
-structureAnnotationField symbol
-        (ResolvedStructureApplication _phrase fields _arguments) =
-    Map.lookup symbol fields
+structureAnnotationField symbol = Map.lookup symbol . structureLayoutFields
 
 applyStructureAnnotation
     :: CanonicalTerm ObjectId
     -> AssertableStructureApplication
     -> Elaborate (CanonicalTerm ObjectId)
 applyStructureAnnotation subject annotation = do
-    let AssertableStructureApplication resolved registration = annotation
+    let AssertableStructureApplication registration _parameters = annotation
         predicate = StructurePredicate.pendingStructurePredicate registration
-        arguments = structureAnnotationArguments resolved
+        arguments = structureAnnotationArguments annotation
         applicationArguments = subject : arguments
         predicateType =
             foldr
@@ -6728,9 +6709,7 @@ compileStructureNotionApplication
 compileStructureNotionApplication location subject annotation = do
     proposition <- applyStructureAnnotation
         (compiledSourceTermCore subject) annotation
-    let AssertableStructureApplication
-            (ResolvedStructureApplication _phrase _fields parameters)
-            registration = annotation
+    let AssertableStructureApplication registration parameters = annotation
     pure
         (atomicCompiledProposition
             (structureSourceNotionAssertion
@@ -6795,6 +6774,7 @@ retainCheckedStructureFormationComponent checked = do
                             (elaborationProofSupport current) source withNotions)
     modifyLexicalScope \scope ->
         scope { lexicalFormationScope = withEqualities }
+    refineSourceBinders source
 
 compileStructurePhraseComponents
     :: [(Location, CompiledSourceTerm, Maybe Natural)]
@@ -6827,7 +6807,7 @@ compileStructurePhraseComponents subjects annotation left right residual = do
             , phraseResidualComponent = residualComponent
             }
   where
-    AssertableStructureApplication resolvedAnnotation _predicate = annotation
+    resolvedAnnotation = structureAnnotationLayout annotation
     subjectCount = fromIntegral (length subjects)
     leftCount = fromIntegral (length left)
     rightCount = fromIntegral (length right)
@@ -6885,7 +6865,7 @@ compileStructurePhraseComponents subjects annotation left right residual = do
     thirdOf3 (_first, _second, third) = third
 
 withTemporaryStructureAnnotations
-    :: [(Natural, ResolvedStructureApplication)]
+    :: [(Natural, StructureLayout)]
     -> Elaborate value
     -> Elaborate value
 withTemporaryStructureAnnotations [] action = action
@@ -6917,6 +6897,12 @@ compileExpressionAsSet
     -> Elaborate (CanonicalTerm ObjectId)
 compileExpressionAsSet expression =
     compiledSourceTermCore <$> compileSourceExpressionAsSetTerm expression
+
+withSourceType :: SourceType -> CompiledSourceTerm -> CompiledSourceTerm
+withSourceType (UnrefinedType _) occurrence = occurrence
+withSourceType (StructureType refinement) occurrence = fromMaybe
+    (impossible "a structure source type was attached to a non-set term")
+    (SourceTerm.refineSourceTermOccurrence refinement occurrence)
 
 compileSourceExpression
     :: Raw.Expr
@@ -6998,11 +6984,16 @@ compileSourceExpression expression =
                 (finiteSetLiteralProviderSourceTerm
                     compiled
                     (sourceTermPresentation (Raw.TermExpr expression)))
-        Raw.ExprVar variable -> plain do
-            binders <- State.gets (lexicalBinders . elaborationScope)
-            case Map.lookup variable binders of
-                Just (index, coreType) ->
-                    pure (CBound index, coreType)
+        Raw.ExprVar variable -> do
+            scope <- State.gets elaborationScope
+            case Map.lookup variable (lexicalBinders scope) of
+                Just index -> do
+                    let sourceType = binderSourceType (fromMaybe
+                            (impossible "a named source binder lost its stack entry")
+                            (nth index (binderStackSources (lexicalBinderStack scope))))
+                        occurrence = compiledSourceTermForTerm (Raw.TermExpr expression)
+                            (sourceTypeCoreType sourceType) (CBound index)
+                    pure (withSourceType sourceType occurrence)
                 Nothing ->
                     Except.throwError
                         (ElaborationFreeVariable (locate variable) variable)
@@ -7072,23 +7063,21 @@ compileSourceExpression expression =
         Raw.ExprReplacePred location _value _variable _bound _predicate ->
             Except.throwError
                 (ElaborationRelationalReplacementRequiresNamedDefinition location)
-        Raw.ExprStructAggregate location maybeSchema entries -> plain do
-            (aggregate, _annotation) <-
-                compileAnnotatedStructureAggregate
-                    location maybeSchema entries
-            pure (aggregate, TySet)
-        Raw.ExprStructReduct location schema record -> plain do
-            (reduct, _annotation) <-
-                compileStructureReduct location schema record
-            pure (reduct, TySet)
-        Raw.ExprStructReconstruction location schema record entries -> plain do
-            (aggregate, _annotation) <-
-                compileStructureReconstruction location schema record entries
-            pure (aggregate, TySet)
+        Raw.ExprStructAggregate location maybeSchema entries ->
+            structural (compileAnnotatedStructureAggregate location maybeSchema entries)
+        Raw.ExprStructReduct location schema record ->
+            structural (compileStructureReduct location schema record)
+        Raw.ExprStructReconstruction location schema record entries ->
+            structural (compileStructureReconstruction location schema record entries)
   where
     plain action = do
         (term, coreType) <- action
         pure (compiledSourceTermForTerm (Raw.TermExpr expression) coreType term)
+
+    structural action = do
+        (term, annotation) <- action
+        pure (withSourceType (StructureType (StructureWithSchema (structureAnnotationLayout annotation)))
+            (compiledSourceTermForTerm (Raw.TermExpr expression) TySet term))
 
     exactIntrinsic provider arguments term presentation = do
         let occurrence = intrinsicProviderSourceTerm
@@ -7310,7 +7299,7 @@ compileTypedExpression = \case
             <$> compileFormula formula
 
 activeStructureReceiverCandidates
-    :: (ResolvedStructureApplication -> Maybe selected)
+    :: (StructureLayout -> Maybe selected)
     -> Elaborate [StructureReceiverCandidate selected]
 activeStructureReceiverCandidates select = do
     structures <- State.gets (lexicalStructures . elaborationScope)
@@ -7318,7 +7307,7 @@ activeStructureReceiverCandidates select = do
     let presentations =
             Map.fromList
                 [ (index, renderSourceVariable variable)
-                | (variable, (index, _coreType)) <- Map.toList binders
+                | (variable, index) <- Map.toList binders
                 ]
     pure
         [ StructureReceiverCandidate
@@ -7376,36 +7365,17 @@ compileExplicitStructureFieldProjection
     -> Raw.Expr
     -> Elaborate ResolvedExplicitFieldSelection
 compileExplicitStructureFieldProjection location symbol expression = do
-    (receiver, selected) <- case expression of
-        Raw.ExprStructAggregate aggregateLocation schema entries -> do
-            (term, annotation) <-
-                compileAnnotatedStructureAggregate
-                    aggregateLocation schema entries
-            let receiver = compiledSourceTermForTerm
-                    (Raw.TermExpr expression) TySet term
-            field <- projectionFromAssertable annotation
-            pure (receiver, field)
-        Raw.ExprStructReduct reductLocation schema record -> do
-            (term, annotation) <-
-                compileStructureReduct reductLocation schema record
-            let receiver = compiledSourceTermForTerm
-                    (Raw.TermExpr expression) TySet term
-            field <- projectionFromAssertable annotation
-            pure (receiver, field)
-        Raw.ExprStructReconstruction reconstructionLocation schema record entries -> do
-            (term, annotation) <-
-                compileStructureReconstruction reconstructionLocation schema record entries
-            let receiver = compiledSourceTermForTerm (Raw.TermExpr expression) TySet term
-            field <- projectionFromAssertable annotation
-            pure (receiver, field)
-        _ -> do
-            receiver <- compileSourceExpressionAsSetTerm expression
-            structures <- State.gets (lexicalStructures . elaborationScope)
-            field <- case termStructureAnnotation
-                    (compiledSourceTermCore receiver) structures of
-                Just annotation -> projectionFromResolved annotation
-                Nothing -> resolveUniqueStructureField location symbol
-            pure (receiver, field)
+    receiver <- compileSourceExpressionAsSetTerm expression
+    selected <- case SourceTerm.sourceTermOccurrenceSourceType receiver of
+        StructureType (StructureWithSchema layout) ->
+            maybe
+                (Except.throwError
+                    (if symbol == Raw.CarrierSymbol
+                        then ElaborationStructureCarrierUnavailable location (structureLayoutPhrase layout)
+                        else ElaborationStructureFieldNotAvailable location symbol))
+                pure
+                (structureAnnotationField symbol layout)
+        _ -> resolveUniqueStructureField location symbol
     let (identity, projection) = selected
     requireGlobalType projection (TyArrow TySet TySet)
     pure
@@ -7414,25 +7384,6 @@ compileExplicitStructureFieldProjection location symbol expression = do
             projection
             receiver
             (CApp (CGlobal projection) (compiledSourceTermCore receiver)))
-  where
-    projectionFromAssertable
-            (AssertableStructureApplication resolved _predicate) =
-        projectionFromResolved resolved
-
-    projectionFromResolved annotation@(ResolvedStructureApplication phrase _ _) =
-        maybe
-            (Except.throwError
-                (if symbol == Raw.CarrierSymbol
-                    then ElaborationStructureCarrierUnavailable location phrase
-                    else ElaborationStructureFieldNotAvailable location symbol))
-            pure
-            (structureAnnotationField symbol annotation)
-
-    termStructureAnnotation term structures =
-        case term of
-            CBound index -> Map.lookup index structures
-            _ -> Nothing
-
 compileStructureReduct
     :: Location
     -> Raw.StructApplication Raw.Expr
@@ -7660,14 +7611,15 @@ checkedRecordBase location target needed expression = case expression of
                                             (compiledSourceTermPresentation <$> atom) Nothing failure statistics))
                                     Nothing -> unavailable NoRecordEvidence
   where
-    supplies (ResolvedStructureApplication _ fields _) =
-        Map.keysSet needed `Set.isSubsetOf` Set.fromList (fst <$> Map.elems fields)
-    annotated term (AssertableStructureApplication resolved _) =
-        if supplies resolved then pure (term, [], [])
-        else unavailable (missingFields CheckedRecordInterface (interfaceOf resolved))
-    interfaceOf (ResolvedStructureApplication phrase fields parameters) = ReconstructionInterface phrase
-        (compiledSourceTermPresentation <$> parameters)
-        (Map.toAscList (Map.fromList [(identity, symbol) | (symbol, (identity, _)) <- Map.toList fields]))
+    supplies layout =
+        Map.keysSet needed `Set.isSubsetOf` Set.fromList (fst <$> Map.elems (structureLayoutFields layout))
+    annotated term annotation =
+        let layout = structureAnnotationLayout annotation
+        in if supplies layout then pure (term, [], [])
+        else unavailable (missingFields CheckedRecordInterface (interfaceOf layout))
+    interfaceOf layout = ReconstructionInterface (structureLayoutPhrase layout) []
+        (Map.toAscList (Map.fromList
+            [(identity, symbol) | (symbol, (identity, _)) <- Map.toList (structureLayoutFields layout)]))
     suppliesInterface interface = null (missing interface)
     missing interface = Map.elems (Map.withoutKeys needed
         (Set.fromList (fst <$> reconstructionInterfaceFields interface)))
@@ -7886,7 +7838,8 @@ structureCarrierCast location term =
             annotation <- State.gets (Map.lookup index . lexicalStructures . elaborationScope)
             case annotation of
                 Nothing -> pure term
-                Just structure@(ResolvedStructureApplication phrase _ _) -> do
+                Just structure -> do
+                    let phrase = structureLayoutPhrase structure
                     environment <- State.lift (Trans.lift Declaration.structureEnvironmentLowering)
                     let carrierProjection = do
                             manifest <- StructureEnvironment.structureEnvironmentManifest environment
@@ -8628,27 +8581,27 @@ compileAdjectiveProposition
     -> Raw.Adj
     -> Elaborate CompiledProposition
 compileAdjectiveProposition subject (Raw.Adj location item arguments) =
-    compilePredicateArgumentsCompiled subject arguments \subject' compiled ->
-        lowerResolvedPredicateChoice location (ordinaryKey :| [structureKey]) (subject' : compiled)
-            >>= \(term, resolved, expanded) -> case expanded of
-                Just (CompiledPropositionBody proposition) -> pure proposition
-                Just CompiledTermBody{} -> impossible "a proposition abbreviation returned a term"
-                Nothing -> pure case resolved of
-                        Nothing -> wholeCompiledOperands term (subject' : compiled)
-                        Just binding -> atomicCompiledProposition
-                            (globalSourceNotionAssertion (AdjectiveNotionHead (resolvedBindingRef binding))
-                                (Vector.fromList (subject' : compiled)) term ConjunctionHere location)
+    compilePredicateArgumentsCompiled subject arguments \subject' compiled -> do
+        key <- selectAdjectiveKey item (SourceTerm.sourceTermOccurrenceSourceType subject')
+        compileGlobalNotionApplication location AdjectiveNotionHead key (subject' : compiled)
+
+selectAdjectiveKey :: Raw.AdjectiveLexicalItem -> SourceType -> Elaborate SemanticGlobalKey
+selectAdjectiveKey item sourceType = case Raw.adjectiveLexicalIdentity item of
+    Raw.IntrinsicAdjectiveIdentity{} -> pure ordinary
+    Raw.UserAdjectiveIdentity{} -> do
+        preferredVisible <- visible preferred
+        if preferredVisible then pure preferred else do
+            otherVisible <- visible other
+            pure (if otherVisible then other else preferred)
   where
-    ordinaryKey =
-        semanticAdjectiveKey
-            OrdinaryAdjectiveReading
-            (Raw.adjectiveLexicalSide item)
-            (Raw.adjectiveLexicalPattern item)
-    structureKey =
-        semanticAdjectiveKey
-            StructureAdjectiveReading
-            (Raw.adjectiveLexicalSide item)
-            (Raw.adjectiveLexicalPattern item)
+    key reading = semanticAdjectiveKey reading
+        (Raw.adjectiveLexicalSide item) (Raw.adjectiveLexicalPattern item)
+    ordinary = key OrdinaryAdjectiveReading
+    structural = key StructureAdjectiveReading
+    (preferred, other) = case sourceType of
+        StructureType{} -> (structural, ordinary)
+        UnrefinedType{} -> (ordinary, structural)
+    visible = fmap isJust . State.lift . Trans.lift . Declaration.resolveVisibleGlobalLowering
 
 compileAdjectivePropositionWithReading
     :: AdjectiveReadingKind
@@ -9144,35 +9097,24 @@ extendLexicalBinders binders outer = do
         { lexicalBinders = introduced
             <> shiftElaborationBinders binderCount (lexicalBinders outer)
         , lexicalBinderStack = BinderStack
-            (reverse (snd <$> toList binders)
-                <> binderStackTypes (lexicalBinderStack outer))
-        , lexicalStructures =
-            shiftElaborationStructures binderCount (lexicalStructures outer)
+            (reverse (ValueBinder . UnrefinedType . snd <$> toList binders)
+                <> binderStackSources (lexicalBinderStack outer))
         , lexicalContextualBinder = (+ binderCount) <$> lexicalContextualBinder outer
         }
   where
     names = catMaybes (fst <$> toList binders)
     binderCount = fromIntegral (length binders)
     introduced = Map.fromList
-        [ (variable, (index, binderType))
-        | ((Just variable, binderType), index) <-
+        [ (variable, index)
+        | ((Just variable, _binderType), index) <-
             zip (toList binders) (reverse [0 .. binderCount - 1])
         ]
 
 shiftElaborationBinders
     :: Natural
-    -> Map.Map Raw.VarSymbol (Natural, CoreType)
-    -> Map.Map Raw.VarSymbol (Natural, CoreType)
-shiftElaborationBinders amount =
-    fmap (first (+ amount))
-
-shiftElaborationStructures
-    :: Natural
-    -> Map.Map Natural ResolvedStructureApplication
-    -> Map.Map Natural ResolvedStructureApplication
-shiftElaborationStructures amount =
-    Map.mapKeysMonotonic (+ amount)
-        . fmap (weakenStructureAnnotation amount)
+    -> Map.Map Raw.VarSymbol Natural
+    -> Map.Map Raw.VarSymbol Natural
+shiftElaborationBinders amount = fmap (+ amount)
 
 compileFormula
     :: Raw.Formula
@@ -9381,69 +9323,16 @@ applyResolvedPredicate
     -> SemanticGlobalKey
     -> [CompiledSourceTerm]
     -> Elaborate (CanonicalTerm ObjectId)
-applyResolvedPredicate location key =
-    applyResolvedPredicateChoice location (key :| [])
-
-applyResolvedPredicateChoice
-    :: Location
-    -> NonEmpty SemanticGlobalKey
-    -> [CompiledSourceTerm]
-    -> Elaborate (CanonicalTerm ObjectId)
-applyResolvedPredicateChoice location keys arguments = do
-    (term, _binding, _expanded) <-
-        lowerResolvedPredicateChoice location keys arguments
-    pure term
-
-lowerResolvedPredicateChoice
-    :: Location
-    -> NonEmpty SemanticGlobalKey
-    -> [CompiledSourceTerm]
-    -> Elaborate (CanonicalTerm ObjectId, Maybe ResolvedGlobalBinding, Maybe CompiledBodySource)
-lowerResolvedPredicateChoice location keys arguments = do
-    case firstFixedMeaning (toList keys) of
-        Just meaning ->
-            maybe
-                (impossible
-                    "a fixed equality predicate has an invalid source arity")
-                (\term -> pure (term, Nothing, Nothing))
-                (lowerFixedEqualityPredicate meaning
-                    (compiledSourceTermCore <$> arguments))
+applyResolvedPredicate location key arguments =
+    case fixedSemanticMeaning key of
+        Just meaning -> maybe
+            (impossible "a fixed equality predicate has an invalid source arity")
+            pure (lowerFixedEqualityPredicate meaning (compiledSourceTermCore <$> arguments))
         Nothing -> do
-            visible <- for (toList keys) \key -> do
-                found <-
-                    State.lift
-                        (Trans.lift
-                            (Declaration.resolveVisibleGlobalLowering key))
-                pure ((\target -> (key, target)) <$> found)
-            case catMaybes visible of
-                [(key, (binding, _coreType))] -> do
-                    (resolved, term, actual, expanded) <-
-                        lowerResolvedSourceApplication
-                            location key arguments
-                    unless (actual == TyProp)
-                        (Except.throwError
-                            (ElaborationFormulaExpectedProposition location actual))
-                    unless (resolvedBindingRef resolved == resolvedBindingRef binding)
-                        (impossible
-                            "predicate visibility changed during one elaboration")
-                    pure (term, Just resolved, expanded)
-                [] ->
-                    Except.throwError
-                        (ElaborationGlobalNotVisible location (NonEmpty.head keys))
-                several ->
-                    Except.throwError
-                        (ElaborationAdjectiveReadingAmbiguous
-                            location
-                            (case NonEmpty.nonEmpty (fst <$> several) of
-                                Just found -> found
-                                Nothing ->
-                                    impossible
-                                        "ambiguous adjective has no readings"))
-  where
-    firstFixedMeaning =
-        foldr
-            (\key found -> fixedSemanticMeaning key <|> found)
-            Nothing
+            (_, term, actual, _) <- lowerResolvedSourceApplication location key arguments
+            unless (actual == TyProp)
+                (Except.throwError (ElaborationFormulaExpectedProposition location actual))
+            pure term
 
 compileGlobalNotionApplication
     :: Location
@@ -9507,11 +9396,15 @@ compileSourceGlobalApplication location key arguments presentation = do
             (term, coreType) <-
                 applyLocalGlobalDefinition
                     location key internal (compiledSourceTermArguments arguments)
-            pure (SourceTerm.sourceTermOccurrence term coreType presentation)
+            let refinement = case internal of
+                    LocalTransparentExpansion _ selected -> selected
+                    _ -> Nothing
+            applyResultRefinement location refinement
+                (SourceTerm.sourceTermOccurrence term coreType presentation)
         Nothing -> do
             (binding, term, coreType, expanded) <-
                 lowerResolvedSourceApplication location key arguments
-            case expanded of
+            source <- case expanded of
                 Just (CompiledTermBody source) -> pure source
                 Just CompiledPropositionBody{} -> impossible "a set abbreviation returned a proposition"
                 Nothing -> pure case (coreType, resolvedBindingSourceProviderHead binding) of
@@ -9519,6 +9412,24 @@ compileSourceGlobalApplication location key arguments presentation = do
                         globalProviderSourceTerm reference (Vector.fromList arguments) term presentation
                     (TySet, Just _) -> impossible "a global binding acquired a nonglobal provider"
                     _ -> SourceTerm.sourceTermOccurrence term coreType presentation
+
+            applyResultRefinement location
+                (semanticGlobalBindingResultRefinement (resolvedBindingDeclaration binding)) source
+
+applyResultRefinement
+    :: Location -> Maybe (StructureRefinement StructureId)
+    -> CompiledSourceTerm -> Elaborate CompiledSourceTerm
+applyResultRefinement _ Nothing source = pure source
+applyResultRefinement location (Just refinement) source
+    | compiledSourceTermType source /= TySet = pure source
+    | otherwise = do
+        resolved <- case refinement of
+            AnyStructure -> pure AnyStructure
+            StructureWithSchema identity -> do
+                structure <- State.lift (Trans.lift (Declaration.resolveVisibleStructureIdLowering identity))
+                    >>= maybe (Except.throwError (ElaborationStructureInterfaceNotVisible location identity)) pure
+                pure (StructureWithSchema (Schema.resolvedSchemaLayout (Declaration.resolvedStructureSchema structure)))
+        pure (withSourceType (StructureType resolved) source)
 
 -- | Apply a global occurrence compiled through a compiler-owned elaboration
 -- context.  An owner-local definition is the only alternative to visible
@@ -12805,20 +12716,6 @@ renderSourceTermPresentation = \case
     LocatedSourceTerm location ->
         "term written at " <> locationToText location
 
-renderAdjectiveReadingAmbiguity :: NonEmpty SemanticGlobalKey -> Text
-renderAdjectiveReadingAmbiguity keys =
-    "the bare adjective \"" <> renderGlobalSurface (NonEmpty.head keys)
-        <> "\" is ambiguous: the visible readings are "
-        <> Text.intercalate " and "
-            (stableNub (renderGlobalFamily <$> toList keys))
-        <> ". Write a complete noun or structure phrase, or name the intended "
-        <> "carrier explicitly."
-  where
-    stableNub = foldr addIfNew []
-    addIfNew value values
-        | value `elem` values = values
-        | otherwise = value : values
-
 renderGlobalFamily :: SemanticGlobalKey -> Text
 renderGlobalFamily = \case
     SemanticLeftAdjective reading _pattern -> renderAdjectiveFamily reading
@@ -13171,7 +13068,7 @@ applyLocalGlobalDefinition location key
                 key
                 (GlobalReference (assertedObjectId asserted))
                 (assertedObjectContent asserted)
-        LocalTransparentExpansion asserted ->
+        LocalTransparentExpansion asserted _refinement ->
             applyResolvedContent
                 location
                 key

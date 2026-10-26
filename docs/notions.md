@@ -202,10 +202,20 @@ mathematics requires them. For example, `finite set` selects the ordinary
 reading of `finite`, whereas `finite group` selects the structure reading,
 which means that the group's carrier is finite. The phrase selects the reading.
 
-A phrase such as `$X$ is finite` is accepted when exactly one reading
-is visible. If both ordinary and structure readings are visible, it is
-ambiguous. Write a complete phrase, such as `$G$ is a finite group` or
-`$\carrier[G]$ is a finite set`.
+For bare predication such as `$G$ is finite`, a single visible reading is
+used as before. When both readings are visible, Felix chooses the structure
+reading if the subject has a [structure source type](structures.md#structure-source-types),
+and the ordinary reading otherwise. An explicit phrase always selects its
+stated family: `$G$ is a finite set` asks about the record as a set.
+
+Selection precedes formation checking. A missing domain premise fails the
+selected reading; proof search never tries the other family. Importing a second
+reading or establishing an earlier structure assertion can therefore change a
+later bare predication. Use a complete phrase to fix its interpretation.
+
+A definition chooses its family from its signature: an explicit structure
+header for its subject selects the structure family; otherwise it defines the
+ordinary family. Other facts in the header or body do not change this choice.
 
 The carrier reading requires a `onesorted structure`. For a structure without
 a carrier, define adjectives using the relevant components explicitly.
@@ -633,7 +643,7 @@ A formation error identifies the missing notion and explains where inference
 failed. Typical repairs are:
 
 - add an enclosing assumption that establishes the missing notion;
-- write a complete noun or structure phrase when a bare adjective is ambiguous;
+- write a complete noun or structure phrase to select the intended adjective reading;
 - prove the missing notion as an intermediate claim before using the term; or
 - add a `classification` or result annotation for a result that should be
   available automatically.

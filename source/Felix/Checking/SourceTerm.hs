@@ -9,6 +9,10 @@
 -- for supplying the matching checked Core term and recursive source arguments.
 module Felix.Checking.SourceTerm
     ( SourceTermOccurrence
+    , SourceType(..)
+    , sourceTypeCoreType
+    , sourceTermOccurrenceSourceType
+    , refineSourceTermOccurrence
     , SourceTermProvider
     , sourceTermOccurrence
     , sourceGlobalProviderTermOccurrence
@@ -51,6 +55,7 @@ import Felix.Checking.Core
 import Felix.Checking.GlobalTyping (GlobalTyping)
 import Felix.Checking.Identity (FieldId, ObjectId)
 import Felix.Checking.Semantic
+import Felix.Checking.Structure.Schema (StructureRefinement, StructureLayout)
 
 import Control.Monad (unless)
 import Control.Monad.Trans.Class (lift)
@@ -65,13 +70,39 @@ import Data.Vector qualified as Vector
 import Numeric.Natural (Natural)
 
 
+-- | Types used to interpret source vocabulary, erased before logical checking.
+data SourceType
+    = UnrefinedType !CoreType
+    | StructureType !(StructureRefinement StructureLayout)
+    deriving stock (Show, Eq)
+
+sourceTypeCoreType :: SourceType -> CoreType
+sourceTypeCoreType (UnrefinedType coreType) = coreType
+sourceTypeCoreType StructureType{} = TySet
+
 data SourceTermOccurrence presentation term = SourceTermOccurrence
     { sourceTermOccurrenceCore :: !term
-    , sourceTermOccurrenceType :: !CoreType
+    , occurrenceSourceType :: !SourceType
     , sourceTermOccurrencePresentation :: presentation
     , sourceTermOccurrenceConstruction
         :: !(Maybe (SourceTermConstruction presentation term))
     }
+
+sourceTermOccurrenceSourceType :: SourceTermOccurrence presentation term -> SourceType
+sourceTermOccurrenceSourceType = occurrenceSourceType
+
+sourceTermOccurrenceType :: SourceTermOccurrence presentation term -> CoreType
+sourceTermOccurrenceType = sourceTypeCoreType . sourceTermOccurrenceSourceType
+
+-- | Attach a source refinement without changing the checked denotation or its
+-- written construction. Higher-order terms cannot acquire a set refinement.
+refineSourceTermOccurrence
+    :: StructureRefinement StructureLayout
+    -> SourceTermOccurrence presentation term
+    -> Maybe (SourceTermOccurrence presentation term)
+refineSourceTermOccurrence refinement occurrence = do
+    guard (sourceTermOccurrenceType occurrence == TySet)
+    pure occurrence {occurrenceSourceType = StructureType refinement}
 
 data SourceTermConstruction presentation term
     = SourceProviderConstruction
@@ -100,7 +131,7 @@ sourceTermOccurrence
     -> presentation
     -> SourceTermOccurrence presentation term
 sourceTermOccurrence core coreType presentation =
-    SourceTermOccurrence core coreType presentation Nothing
+    SourceTermOccurrence core (UnrefinedType coreType) presentation Nothing
 
 sourceGlobalProviderTermOccurrence
     :: GlobalBindingRef
@@ -181,7 +212,7 @@ providerTermOccurrence
     -> presentation
     -> SourceTermOccurrence presentation term
 providerTermOccurrence providerHead arguments core presentation =
-    SourceTermOccurrence core TySet presentation
+    SourceTermOccurrence core (UnrefinedType TySet) presentation
         (Just
             (SourceProviderConstruction
                 (SourceTermProvider providerHead arguments)))
@@ -201,7 +232,7 @@ sourceOrderedPairTermOccurrence left right core presentation
         Just
             (SourceTermOccurrence
                 core
-                TySet
+                (UnrefinedType TySet)
                 presentation
                 (Just (SourceOrderedPairConstruction left right)))
     | otherwise = Nothing
@@ -251,7 +282,7 @@ traverseSourceTermOccurrenceCore transform occurrence =
         <$> transform
             (sourceTermOccurrenceType occurrence)
             (sourceTermOccurrenceCore occurrence)
-        <*> pure (sourceTermOccurrenceType occurrence)
+        <*> pure (sourceTermOccurrenceSourceType occurrence)
         <*> pure (sourceTermOccurrencePresentation occurrence)
         <*> traverse
             traverseConstruction
@@ -285,7 +316,7 @@ substituteSourceTermOccurrenceCore selectReplacement transform occurrence =
         Nothing ->
             SourceTermOccurrence
                 (transform (sourceTermOccurrenceCore occurrence))
-                (sourceTermOccurrenceType occurrence)
+                (sourceTermOccurrenceSourceType occurrence)
                 (sourceTermOccurrencePresentation occurrence)
                 (substituteConstruction
                     <$> sourceTermOccurrenceConstruction occurrence)

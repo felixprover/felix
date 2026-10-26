@@ -46,7 +46,6 @@ module Felix.Checking.Declaration
     , resolvedStructureFieldSlot
     , resolvedStructureFieldSelector
     , resolvedStructureFieldOrder
-    , resolvedStructureFields
     , resolvedStructureFieldResources
     , resolvedStructureFieldProjection
     , resolvedStructureFieldProjections
@@ -1404,12 +1403,8 @@ resolvedStructureFieldOrder structure =
     schema = resolvedStructureSchema structure
 
 resolvedStructureFieldProjections :: ResolvedStructure -> Map StructSymbol ObjectId
-resolvedStructureFieldProjections = fmap snd . resolvedStructureFields
-
-resolvedStructureFields :: ResolvedStructure -> Map StructSymbol (FieldId, ObjectId)
-resolvedStructureFields structure = Map.fromList
-    [(Schema.resolvedFieldSymbol field, (Schema.resolvedFieldIdentity field, Schema.resolvedFieldProjection field))
-    | field <- Map.elems (Schema.resolvedSchemaFields (resolvedStructureSchema structure))]
+resolvedStructureFieldProjections = fmap snd . Schema.structureLayoutFields
+    . Schema.resolvedSchemaLayout . resolvedStructureSchema
 
 resolvedStructureFieldResources :: ResolvedStructure -> Map StructSymbol (FieldId, ObjectId, ObjectId)
 resolvedStructureFieldResources structure = Map.fromList

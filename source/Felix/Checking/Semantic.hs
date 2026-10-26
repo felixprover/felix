@@ -83,6 +83,9 @@ module Felix.Checking.Semantic
     , semanticGlobalBindingRecursion
     , putDatatypeDescriptorCache
     , semanticGlobalBindingExpansion
+    , semanticGlobalBindingResultRefinement
+    , withSemanticResultRefinement
+    , putResultRefinementCache
     , GlobalBindingRef
     , globalBindingRef
     , globalBindingRefOwner
@@ -240,6 +243,7 @@ module Felix.Checking.Semantic
     , proofSyntaxIdDigest
     , DeclarationSyntaxId
     , declarationSyntaxId
+    , declarationSyntaxIdDigest
     , ProofValidationKey
     , proofValidationKey
     , proofValidationKeyDigest
@@ -778,14 +782,20 @@ expansionCoreWork operation = do
         Left (CountedCoreOperationFailed failure) -> Except.throwE (ExpansionInvalid (Text.pack (show failure)))
 
 data SemanticGlobalBinding = SemanticGlobalBinding
-    !SemanticGlobalKey
-    !SemanticBindingLabel
-    !SemanticGlobalTarget
-    !(Maybe FormationContract)
-    !(Maybe AbbreviationExpansion)
-    !(Maybe (BindingConstruction SemanticFactOccurrenceFingerprint))
+    { semanticGlobalBindingKey :: !SemanticGlobalKey
+    , semanticGlobalBindingLabel :: !SemanticBindingLabel
+    , semanticGlobalBindingTarget :: !SemanticGlobalTarget
+    , semanticGlobalBindingContract :: !(Maybe FormationContract)
+    , semanticGlobalBindingExpansion :: !(Maybe AbbreviationExpansion)
+    , semanticGlobalBindingConstruction :: !(Maybe (BindingConstruction SemanticFactOccurrenceFingerprint))
+    , semanticGlobalBindingResultRefinement :: !(Maybe (Schema.StructureRefinement StructureId))
+    }
     deriving stock (Show, Eq, Ord, Generic)
     deriving anyclass (NFData)
+
+withSemanticResultRefinement
+    :: Maybe (Schema.StructureRefinement StructureId) -> SemanticGlobalBinding -> SemanticGlobalBinding
+withSemanticResultRefinement refinement binding = binding {semanticGlobalBindingResultRefinement = refinement}
 
 semanticGlobalBinding
     :: SemanticGlobalKey
@@ -793,7 +803,7 @@ semanticGlobalBinding
     -> SemanticGlobalTarget
     -> SemanticGlobalBinding
 semanticGlobalBinding =
-    \key label target -> SemanticGlobalBinding key label target Nothing Nothing Nothing
+    \key label target -> SemanticGlobalBinding key label target Nothing Nothing Nothing Nothing
 
 semanticGlobalBindingWithContract
     :: SemanticGlobalKey
@@ -803,7 +813,7 @@ semanticGlobalBindingWithContract
     -> SemanticGlobalBinding
 semanticGlobalBindingWithContract =
     \key label target contract ->
-        SemanticGlobalBinding key label target contract Nothing Nothing
+        SemanticGlobalBinding key label target contract Nothing Nothing Nothing
 
 semanticGlobalBindingWithMetadata
     :: SemanticGlobalKey
@@ -813,7 +823,7 @@ semanticGlobalBindingWithMetadata
     -> Maybe AbbreviationExpansion
     -> SemanticGlobalBinding
 semanticGlobalBindingWithMetadata key label target contract expansion =
-    SemanticGlobalBinding key label target contract expansion Nothing
+    SemanticGlobalBinding key label target contract expansion Nothing Nothing
 
 data BindingConstruction fact
     = DatatypeConstruction !(DatatypeDescriptor fact)
@@ -874,50 +884,11 @@ semanticGlobalBindingRecursion binding = case semanticGlobalBindingConstruction 
     Just (RecursiveConstruction descriptor) -> Just descriptor
     _ -> Nothing
 
-semanticGlobalBindingConstruction :: SemanticGlobalBinding -> Maybe (BindingConstruction SemanticFactOccurrenceFingerprint)
-semanticGlobalBindingConstruction (SemanticGlobalBinding _ _ _ _ _ descriptor) = descriptor
-
 withSemanticConstruction :: BindingConstruction SemanticFactOccurrenceFingerprint -> SemanticGlobalBinding -> SemanticGlobalBinding
-withSemanticConstruction descriptor (SemanticGlobalBinding key label target contract expansion _) =
-    SemanticGlobalBinding key label target contract expansion (Just descriptor)
+withSemanticConstruction descriptor binding = binding {semanticGlobalBindingConstruction = Just descriptor}
 
 withSemanticDatatype :: DatatypeDescriptor SemanticFactOccurrenceFingerprint -> SemanticGlobalBinding -> SemanticGlobalBinding
 withSemanticDatatype = withSemanticConstruction . DatatypeConstruction
-
-semanticGlobalBindingKey
-    :: SemanticGlobalBinding
-    -> SemanticGlobalKey
-semanticGlobalBindingKey
-        (SemanticGlobalBinding key _label _target _contract _expansion _datatype) =
-    key
-
-semanticGlobalBindingLabel
-    :: SemanticGlobalBinding
-    -> SemanticBindingLabel
-semanticGlobalBindingLabel
-        (SemanticGlobalBinding _key label _target _contract _expansion _datatype) =
-    label
-
-semanticGlobalBindingTarget
-    :: SemanticGlobalBinding
-    -> SemanticGlobalTarget
-semanticGlobalBindingTarget
-        (SemanticGlobalBinding _key _label target _contract _expansion _datatype) =
-    target
-
-semanticGlobalBindingContract
-    :: SemanticGlobalBinding
-    -> Maybe FormationContract
-semanticGlobalBindingContract
-        (SemanticGlobalBinding _key _label _target contract _expansion _datatype) =
-    contract
-
-semanticGlobalBindingExpansion
-    :: SemanticGlobalBinding
-    -> Maybe AbbreviationExpansion
-semanticGlobalBindingExpansion
-        (SemanticGlobalBinding _key _label _target _contract expansion _datatype) =
-    expansion
 
 data GlobalBindingRef = GlobalBindingRef
     !DeclarationSlot
@@ -1779,6 +1750,7 @@ data FormationContractMaterializationError
     | FormationContractRecordShapeMissing !SemanticRecordShapeKey
     | FormationContractStructureArityMismatch
         !SemanticStructureNotionHead !Natural !Natural
+    | StructureResultNotSet !SemanticGlobalKey
     | AbbreviationExpansionInvalid !Text
     | AbbreviationExpansionLimitExceeded !Natural
     deriving stock (Show, Eq)
@@ -1851,6 +1823,16 @@ materializeResolvedGlobalBindingWithFieldsMeasured
     -> (Either FormationContractMaterializationError ResolvedGlobalBinding, Natural)
 materializeResolvedGlobalBindingWithFieldsMeasured
         lookupBinding lookupStructure lookupField shapes closure owner binding = State.runState (Except.runExceptT do
+    -- Both fresh declarations and cached deltas resolve source metadata at
+    -- this declaration position, after its own structure effects.
+    for_ (semanticGlobalBindingResultRefinement binding) \refinement -> Except.except do
+        case formationContractSymbolShape <$> semanticGlobalKeyType key of
+            Just FormationSetTermSymbol{} -> pure ()
+            _ -> Left (StructureResultNotSet key)
+        case refinement of
+            Schema.AnyStructure -> pure ()
+            Schema.StructureWithSchema identity -> unless (isJust (lookupStructure identity))
+                (Left (FormationContractStructureMissing identity))
     resolvedContract <- Except.except (traverse resolveContract contract)
     resolvedExpansion <- case (semanticGlobalBindingTarget binding, expansion) of
         (GlobalReference{}, Nothing) -> pure Nothing
@@ -2920,6 +2902,9 @@ newtype DeclarationSyntaxId =
     deriving stock (Show, Eq, Ord, Generic)
     deriving newtype (Hashable, NFData)
 
+declarationSyntaxIdDigest :: DeclarationSyntaxId -> CacheDigest
+declarationSyntaxIdDigest (DeclarationSyntaxId digest) = digest
+
 declarationSyntaxId :: ByteString -> DeclarationSyntaxId
 declarationSyntaxId bytes =
     DeclarationSyntaxId
@@ -3319,7 +3304,7 @@ getSemanticRelationSourceCache = SemanticRelationSource
 
 putSemanticGlobalBindingCache :: SemanticGlobalBinding -> CachePut
 putSemanticGlobalBindingCache
-        (SemanticGlobalBinding key label target contract expansion datatype) = do
+        (SemanticGlobalBinding key label target contract expansion datatype refinement) = do
     putSemanticGlobalKeyCache key
     putCacheText (semanticBindingLabelText label)
     case target of
@@ -3341,6 +3326,7 @@ putSemanticGlobalBindingCache
         putAbbreviationExpansionCache
         expansion
     putCacheMaybe putBindingConstructionCache datatype
+    putCacheMaybe putResultRefinementCache refinement
 
 getSemanticGlobalBindingCache :: CacheGet SemanticGlobalBinding
 getSemanticGlobalBindingCache =
@@ -3364,6 +3350,17 @@ getSemanticGlobalBindingCache =
         <*> getCacheMaybe
             getAbbreviationExpansionCache
         <*> getCacheMaybe getBindingConstructionCache
+        <*> getCacheMaybe getResultRefinementCache
+
+putResultRefinementCache :: Schema.StructureRefinement StructureId -> CachePut
+putResultRefinementCache Schema.AnyStructure = putCacheTag 0x00
+putResultRefinementCache (Schema.StructureWithSchema identity) = putCacheTag 0x01 >> putStructureIdCache identity
+
+getResultRefinementCache :: CacheGet (Schema.StructureRefinement StructureId)
+getResultRefinementCache = getCacheTag >>= \case
+    0x00 -> pure Schema.AnyStructure
+    0x01 -> Schema.StructureWithSchema <$> getStructureIdCache
+    tag -> fail ("unknown result structure refinement tag " <> show tag)
 
 putBindingConstructionCache :: BindingConstruction SemanticFactOccurrenceFingerprint -> CachePut
 putBindingConstructionCache = \case

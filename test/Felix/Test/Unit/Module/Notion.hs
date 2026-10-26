@@ -4888,67 +4888,10 @@ checksHostedPredicateEvidence fixture = do
                         ("the finite notion pilot did not run: "
                             <> show failure)
 
-        checkFileWithStore
-            store
-            Verification.WarmStoreValidation
-            ignoredVerificationRequests
-            prover
-            "test/phase9/notion-finite-ambiguous.tex"
-            >>= \case
-                Right
-                    ( Verification.VerificationCheckingFailure _report
-                        (Verification.VerificationTypedModuleError
-                            _source
-                            (Module.TypedActionFailed
-                                (Module.TypedProofFailed
-                                    (Proof.ProofElaborationFailed
-                                        (Elaboration.ElaborationAdjectiveReadingAmbiguous
-                                            location readings))))
-                            prefix)
-                    , _slowReport
-                    ) -> do
-                        let rendered =
-                                Elaboration.renderElaborationError
-                                    (Elaboration.ElaborationAdjectiveReadingAmbiguous
-                                        location readings)
-                        assertEqual "ambiguous finite line"
-                            4 (locLine location)
-                        assertEqual "bare finite has two readings"
-                            2 (length (toList readings))
-                        assertBool
-                            "ambiguous finite publishes no local declaration"
-                            (null (Commit.pendingModulePrefixBatches prefix))
-                        for_
-                            [ "bare adjective \"finite\""
-                            , "ordinary adjective"
-                            , "structure adjective"
-                            , "complete noun or structure phrase"
-                            ]
-                            \detail ->
-                                assertBool
-                                    ("ambiguous finite explains "
-                                        <> StrictText.unpack detail)
-                                    (detail `StrictText.isInfixOf` rendered)
-                        for_
-                            [ "SemanticLeftAdjective"
-                            , "OrdinaryAdjectiveReading"
-                            , "StructureAdjectiveReading"
-                            , "TokenCons"
-                            ]
-                            \constructor ->
-                                assertBool
-                                    ("ambiguous finite hides "
-                                        <> StrictText.unpack constructor)
-                                    (not
-                                        (constructor
-                                            `StrictText.isInfixOf` rendered))
-                Right result ->
-                    assertFailure
-                        ("bare finite failed differently: " <> show result)
-                Left failure ->
-                    assertFailure
-                        ("the bare-finite fixture did not run: "
-                            <> show failure)
+        checkFileWithStore store Verification.WarmStoreValidation
+            ignoredVerificationRequests prover "test/phase9/notion-finite-bare.tex" >>= \case
+                Right (Verification.VerificationCompleted{}, _) -> pure ()
+                result -> assertFailure ("bare set finiteness failed: " <> show result)
 
         traverse_
             (\(label, source) ->
@@ -5479,15 +5422,16 @@ replaysImportedFormationReference = do
                     pure (occurrence, source)
                 catalog <- Declaration.formationCatalogLowering
                 closure <- Declaration.checkedObjectClosureLowering
-                initial <- Elaboration.initialElaborationStateLowering closure Elaboration.emptyElaborationContext
-                reconstructed <- Except.runExceptT (State.evalStateT
-                    (for templates \template -> do
-                        let run allowance = Elaboration.interpretFormationTemplate allowance Nowhere
-                                (\work value -> pure (Right (leafCore value), work)) template
-                        ample@(_, remaining) <- run 1000000
-                        exact <- run (1000000 - remaining)
-                        short <- run (1000000 - remaining - 1)
-                        pure (ample, exact, short)) initial)
+                reconstructed <- Except.runExceptT do
+                    initial <- Elaboration.initialElaborationStateLowering closure Elaboration.emptyElaborationContext
+                    State.evalStateT
+                        (for templates \template -> do
+                            let run allowance = Elaboration.interpretFormationTemplate allowance Nowhere
+                                    (\work value -> pure (Right (leafCore value), work)) template
+                            ample@(_, remaining) <- run 1000000
+                            exact <- run (1000000 - remaining)
+                            short <- run (1000000 - remaining - 1)
+                            pure (ample, exact, short)) initial
                 diagnostics <- for (Map.keys nullary) \provider -> do
                     selected <- Declaration.firstVisibleNullaryProviderClassificationLowering provider
                     pure ((\runtime -> (Notion.visibleNullaryProviderClassificationSource runtime,
@@ -5737,13 +5681,14 @@ replaysImportedFormationReference = do
             (completedModuleEvidence <$> dependencies) unusedResolver AlwaysMissValidation
             (Declaration.runProspectiveLoweringDriver do
                 closure <- Declaration.checkedObjectClosureLowering
-                initial <- Elaboration.initialElaborationStateLowering closure Elaboration.emptyElaborationContext
-                Except.runExceptT (State.runStateT (do
-                    Elaboration.setElaborationDefinitionProvider provider
-                    Elaboration.initializeDefinitionElaboration (Map.singleton variable (0, Core.TySet)) 1 False
-                    (_, live) <- Elaboration.compileHostedSetTermDefinitionWithFormationObservation id
-                        location assumptions resultPhrase (Elaboration.compileNamedSetExpressionWithSource expression)
-                    pure (closure, live)) initial))
+                Except.runExceptT do
+                    initial <- Elaboration.initialElaborationStateLowering closure Elaboration.emptyElaborationContext
+                    State.runStateT (do
+                        Elaboration.setElaborationDefinitionProvider provider
+                        Elaboration.initializeDefinitionElaboration (Map.singleton variable (0, Core.TySet)) 1 False
+                        (_, live) <- Elaboration.compileHostedSetTermDefinitionWithFormationObservation id
+                            location assumptions resultPhrase (Elaboration.compileNamedSetExpressionWithSource expression)
+                        pure (closure, live)) initial)
         (closure, live, finished) <- case driven of
             Declaration.DriverSucceeded outcome _ _ -> do
                 ((closure, live), finished) <- expectRight outcome

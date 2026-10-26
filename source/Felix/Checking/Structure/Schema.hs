@@ -1,5 +1,6 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE PatternSynonyms #-}
 
@@ -10,6 +11,9 @@ module Felix.Checking.Structure.Schema
     , structurePhraseSingular
     , structurePhrasePlural
     , structurePhraseMarker
+    , StructureRefinement(..)
+    , StructureLayout(..)
+    , resolvedSchemaLayout
     , LocalPreambleClauseKey(..)
     , LocalParameterOrdinal(..)
     , LocalLawOrdinal(..)
@@ -161,6 +165,31 @@ structurePhrasePlural (StructurePhrase _ plural _) =
 structurePhraseMarker :: StructurePhrase -> Marker
 structurePhraseMarker (StructurePhrase _ _ marker) =
     marker
+
+-- | Source interpretation only: neither case proves any structure laws.
+-- Persist identities; resolve layouts in the current declaration environment.
+data StructureRefinement schema
+    = AnyStructure
+    | StructureWithSchema !schema
+    deriving stock (Show, Eq, Ord, Functor, Generic)
+    deriving anyclass (NFData)
+
+-- | Parameter-free field interpretation. A declaration may retain a snapshot
+-- containing only its currently available fields before its schema is sealed.
+data StructureLayout = StructureLayout
+    { structureLayoutId :: !StructureId
+    , structureLayoutPhrase :: !StructurePhrase
+    , structureLayoutFields :: !(Map.Map StructSymbol (FieldId, ObjectId))
+    }
+    deriving stock (Show, Eq)
+
+resolvedSchemaLayout :: ResolvedStructureSchema -> StructureLayout
+resolvedSchemaLayout schema = StructureLayout
+    (resolvedSchemaId schema)
+    (resolvedSchemaPhrase schema)
+    (Map.fromList
+        [(resolvedFieldSymbol field, (resolvedFieldIdentity field, resolvedFieldProjection field))
+        | field <- Map.elems (resolvedSchemaFields schema)])
 
 -- Canonical coordinates are semantic provenance, not display metadata.
 data LocalPreambleClauseKey = LocalPreambleClauseKey !Natural !Natural

@@ -124,7 +124,8 @@ preservesTemplateEncoding = do
                 putCacheTag 2
                 putCacheList (\atom -> putCacheTag 0 >> atom) (atoms nested)
                 putCacheTag 0 -- no abbreviation expansion
-                putCacheTag 0) [()] -- no datatype description
+                putCacheTag 0 -- no datatype description
+                putCacheTag 0) [()] -- no result structure refinement
             putCacheList (const (pure ())) []
         ruleBytes = premises (atoms nested)
     (rules, ruleUsage) <- expectRight
@@ -150,7 +151,7 @@ preservesTemplateEncoding = do
             Semantic.ResultRuleProviderValue)) @?= Bytes.pack [2,1,1]
     assertEqual "baseline template decoder usage"
         [ DecoderUsage 95 26 7 315 1 10 4
-        , DecoderUsage 107 37 9 404 1 10 4
+        , DecoderUsage 108 37 9 405 1 10 4
         , DecoderUsage 157 179 5 1110 0 13 2
         ]
         [ruleUsage, formationUsage, deltaUsage]

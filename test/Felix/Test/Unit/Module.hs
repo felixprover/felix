@@ -9,6 +9,7 @@ import Felix.Test.Unit.Module.Notion qualified as Notion
 import Felix.Test.Unit.Module.Reconstruction qualified as Reconstruction
 import Felix.Test.Unit.Module.RecordPresentation qualified as RecordPresentation
 import Felix.Test.Unit.Module.Scheduling qualified as Scheduling
+import Felix.Test.Unit.Module.StructureRefinement qualified as StructureRefinement
 
 import Test.Tasty
 
@@ -19,6 +20,7 @@ fastTests =
         "Typed module inputs"
         ( Checking.fastTests
             <> Notion.fastTests
+            <> StructureRefinement.tests
             <> Reconstruction.tests
             <> RecordPresentation.tests
             <> Scheduling.tests

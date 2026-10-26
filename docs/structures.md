@@ -148,6 +148,46 @@ them. The same distinction applies to one-sorted structures:
 “`M` is a left module over `R`” includes the requirement that `R` is a ring.
 Parameters affect record equality only through the stored field values.
 
+## Structure source types
+
+During elaboration, Felix retains a structure source type for explicitly
+designated variables, annotated aggregates, reducts, reconstructions, and named
+results with structure annotations. A local definition copies its expression's
+source type. A selected schema determines explicit field names even through a
+local alias. The mathematical object still has the ordinary individual/set type
+in HOL; this information adds no formulas to prover input or notion reasoning.
+
+A positive structure assertion available as a premise also refines a local set
+variable to a structure type. It does not select or replace a field schema.
+This information lasts only as long as the supporting premise: an implication
+antecedent affects its consequent, and an established proof assertion affects
+its continuation. Negations, disjunctions and unopened quantifiers do not expose
+their internal assertions. Notion search and equalities do not change source
+types. An alias copies the type available when it is defined; later assertions
+about the original variable do not change it.
+
+These types select [bare adjective readings](notions.md#adjective-readings-and-complete-phrases)
+and explicit fields. They do not prove structure laws or create implicit
+receivers. In particular, an annotated group aggregate must still satisfy the
+group laws, and a conditional construction must still satisfy the premises of
+its result theorem. An ordinary equation, including `Let $H=G$` in a statement
+header, does not give `H` the source type of `G`.
+
+Named instances and constructions retain their body's selected schema. An
+instance declared as a parent structure can still expose its richer body's
+fields; its result theorem proves only the declared head. An unannotated body
+uses that head as its schema. Other set definitions and term abbreviations
+retain a structural body result unless
+an ordinary result clause explicitly describes the result. A generic identity
+abbreviation preserves the actual argument's source type; an ordinary named
+identity function uses its declared result information. Predicates inside an
+abbreviation keep the reading chosen at its definition.
+
+The distinction is intentionally independent of the set encoding:
+`\emptyset` and `\structure[record]{}` have identical Core but different source
+types. A structure type is source interpretation information, rather than a
+logical assertion of every law of its selected schema.
+
 ## Structure assumptions and omitted operations
 
 A structure assumption may introduce one subject with the singular phrase or

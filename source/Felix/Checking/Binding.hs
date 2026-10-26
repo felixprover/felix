@@ -59,6 +59,7 @@ import Felix.Checking.Kernel.Proof qualified as KernelProof
 import Felix.Checking.Notion.Diagnostics qualified as FormationDiagnostics
 import Felix.Checking.Notion qualified as Notion
 import Felix.Checking.SourceTerm qualified as SourceTerm
+import Felix.Checking.Structure.Schema (StructureRefinement, structureLayoutId)
 import Felix.Checking.SourceTemplate qualified as SourceTemplate
 import Felix.Checking.Semantic
 import Felix.Checking.SetConstruction
@@ -127,6 +128,7 @@ data PreparedBinding = PreparedBinding
     , preparedBindingObject :: !(Maybe AssertedObject)
     , preparedBindingDeclarationSlot :: !DeclarationSlot
     , preparedBindingSyntaxId :: !DeclarationSyntaxId
+    , preparedBindingResultRefinement :: !(Maybe (StructureRefinement StructureId))
     , preparedBindingPayload :: !PreparedBindingPayload
     }
 
@@ -137,21 +139,23 @@ preparedBindingObjectId =
 -- All publishers retain the metadata admitted with the binding. Elaboration
 -- distinguishes definition contracts from construction result hypotheses.
 preparedBindingDeclaration :: PreparedBinding -> SemanticGlobalBinding
-preparedBindingDeclaration prepared = semanticGlobalBindingWithMetadata
-    (preparedBindingGlobalKey prepared)
-    (preparedBindingLabel prepared)
-    (preparedBindingGlobalTarget prepared)
-    (case preparedBindingPayload prepared of
-        PreparedDefinitionPayload{preparedDefinitionPayloadContract = contract} -> contract
-        _ -> Nothing)
-    (case preparedBindingPayload prepared of
-        PreparedAbbreviationPayload expansion -> Just expansion
-        _ -> Nothing)
+preparedBindingDeclaration prepared = withSemanticResultRefinement (preparedBindingResultRefinement prepared) $
+    semanticGlobalBindingWithMetadata
+        (preparedBindingGlobalKey prepared)
+        (preparedBindingLabel prepared)
+        (preparedBindingGlobalTarget prepared)
+        (case preparedBindingPayload prepared of
+            PreparedDefinitionPayload{preparedDefinitionPayloadContract = contract} -> contract
+            _ -> Nothing)
+        (case preparedBindingPayload prepared of
+            PreparedAbbreviationPayload expansion -> Just expansion
+            _ -> Nothing)
 
 data TransparentBindingView = TransparentBindingView
     { transparentBindingLocation :: !Location
     , transparentBindingGlobalKey :: !SemanticGlobalKey
     , transparentBindingAssertedObject :: !AssertedObject
+    , transparentBindingResultRefinement :: !(Maybe (StructureRefinement StructureId))
     , transparentBindingBody :: !(CanonicalTerm ObjectId)
     }
 
@@ -177,6 +181,7 @@ preparedBindingTransparentView prepared =
                     , transparentBindingGlobalKey =
                         preparedBindingGlobalKey prepared
                     , transparentBindingAssertedObject = asserted
+                    , transparentBindingResultRefinement = preparedBindingResultRefinement prepared
                     , transparentBindingBody = body
                     }
         _ ->
@@ -195,6 +200,7 @@ elaborateClaimEnvelopeWithTransparentBinding view =
         (transparentBindingLocation view)
         (transparentBindingGlobalKey view)
         (transparentBindingAssertedObject view)
+        (transparentBindingResultRefinement view)
 
 preparedBindingIsDefinition :: PreparedBinding -> Bool
 preparedBindingIsDefinition prepared =
@@ -254,9 +260,8 @@ prepareBinding block entries =
                 Nothing ->
                     pure (OpaqueBody, Nothing, [], Nothing, Nothing, formationMaximumExpansionWork)
                 Just buildBody -> do
-                    initialElaboration <- Trans.lift
-                        (initialElaborationStateLowering
-                            baseClosure emptyElaborationContext)
+                    initialElaboration <- initialElaborationStateLowering
+                        baseClosure emptyElaborationContext
                     (CompiledBody canonical rawConstruction rawProposition,
                         finalElaboration) <-
                         State.runStateT
@@ -305,6 +310,11 @@ prepareBinding block entries =
                         , fromMaybe formationMaximumExpansionWork (elaborationExpansionAllowance finalElaboration)
                         )
         let BindingHead semanticKey _parameters coreType = head'
+            resultRefinement = case bodySource of
+                Just (CompiledTermBody source) -> case SourceTerm.sourceTermOccurrenceSourceType source of
+                    SourceTerm.StructureType refinement -> Just (structureLayoutId <$> refinement)
+                    SourceTerm.UnrefinedType{} -> Nothing
+                _ -> Nothing
         unless (semanticKey == preparedKey)
             (Except.throwError
                 (ElaborationDeclarationHeadMismatch (locate block)))
@@ -346,7 +356,7 @@ prepareBinding block entries =
                             (\ty canonical -> atExpansionPath "body/identity" (transparentObjectWith (chargeExpansion 1) theory ty canonical)))
                         expansion <- Trans.lift (atExpansionPath "body/evidence" (prepareExpansion head' contextual source))
                         bytes <- Trans.lift (atExpansionPath "body/encoding" (encodePreparedSyntaxWith (chargeExpansion 1)
-                            family head' body alias preparedResults (Just expansion)))
+                            family head' body alias preparedResults resultRefinement (Just expansion)))
                         let syntax = declarationSyntaxId bytes
                         syntax `seq` pure (target, object, PreparedAbbreviationPayload expansion, syntax)
                 (result, remaining) <- Trans.lift (Declaration.withFormationPhaseLowering
@@ -378,7 +388,7 @@ prepareBinding block entries =
                             , preparedDefinitionPayloadResults = preparedResults
                             }
                 pure (target, object, payload, declarationSyntaxId
-                    (encodePreparedSyntax family head' body alias preparedResults Nothing))
+                    (encodePreparedSyntax family head' body alias preparedResults resultRefinement Nothing))
         let targetObject = semanticGlobalTargetObject target
             content = assertedObjectContent freshObject
         available <- Trans.lift (Declaration.objectAvailableLowering targetObject)
@@ -394,6 +404,7 @@ prepareBinding block entries =
                 , preparedBindingObject = asserted
                 , preparedBindingDeclarationSlot = slot
                 , preparedBindingSyntaxId = syntax
+                , preparedBindingResultRefinement = resultRefinement
                 , preparedBindingPayload = payload
                 }
 
@@ -1312,8 +1323,10 @@ prepareDefinition location key = \case
             (Except.throwError (ElaborationDeclarationHeadMismatch location))
         makeTransparentHead
             location key [] coreType
-            (ordinaryCompiledBody
-                <$> compileTypedExpressionAs location coreType body)
+            (case (coreType, body) of
+                (TySet, Raw.TypedExpressionExpr expression) ->
+                    sourceTermCompiledBody <$> compileSourceExpressionAsSetTerm expression
+                _ -> ordinaryCompiledBody <$> compileTypedExpressionAs location coreType body)
 
 compileTypedExpressionAs
     :: Location
@@ -1568,16 +1581,17 @@ encodePreparedSyntax
     -> PreparedBindingBody
     -> Maybe SemanticName
     -> Maybe PreparedDefinitionResults
+    -> Maybe (StructureRefinement StructureId)
     -> Maybe AbbreviationExpansion
     -> ByteString
-encodePreparedSyntax family head' body alias result =
-    runIdentity . encodePreparedSyntaxWith (pure ()) family head' body alias result
+encodePreparedSyntax family head' body alias result refinement =
+    runIdentity . encodePreparedSyntaxWith (pure ()) family head' body alias result refinement
 
 encodePreparedSyntaxWith
     :: Monad m => m () -> BindingFamily -> BindingHead -> PreparedBindingBody
-    -> Maybe SemanticName -> Maybe PreparedDefinitionResults -> Maybe AbbreviationExpansion
-    -> m ByteString
-encodePreparedSyntaxWith visit family (BindingHead key _ coreType) body alias result expansion = do
+    -> Maybe SemanticName -> Maybe PreparedDefinitionResults -> Maybe (StructureRefinement StructureId)
+    -> Maybe AbbreviationExpansion -> m ByteString
+encodePreparedSyntaxWith visit family (BindingHead key _ coreType) body alias result refinement expansion = do
     visit
     encodedType <- putCoreTypeCacheWith visit coreType
     encodedBody <- case body of
@@ -1604,6 +1618,7 @@ encodePreparedSyntaxWith visit family (BindingHead key _ coreType) body alias re
             WholeLeaf whole -> putCacheTag 1 >> putResidualTemplateCache whole) . preparedDefinitionResultConclusion)
             . toList . preparedDefinitionResultItems) result
         putCacheMaybe id encodedExpansion
+        putCacheMaybe putResultRefinementCache refinement
 
 definitionAlias :: Raw.Block -> Maybe SemanticName
 definitionAlias = \case

@@ -19,7 +19,6 @@ import Felix.Checking.Declaration qualified as Declaration
 import Felix.Checking.Elaboration
 import Felix.Checking.Identity
 import Felix.Checking.Record qualified as Record
-import Felix.Checking.SourceTerm qualified as SourceTerm
 import Felix.Checking.Semantic (declarationSlotModule, declarationSlotOrdinal)
 import Felix.Module
 import Felix.Report.Location
@@ -116,7 +115,8 @@ prepareStructure block entries =
             fieldSymbols
         slot <- Trans.lift Declaration.nextDeclarationSlotLowering
         theory <- Trans.lift Declaration.currentTheoryLowering
-        let makeField index field =
+        let origin = StructureOrigin (declarationSlotModule slot) (declarationSlotOrdinal slot) (structureSlot 0)
+            makeField index field =
                 let symbol = Raw.structFieldSymbol field
                     fieldSlot = structureFieldSlot index
                     fieldIdentity =
@@ -182,34 +182,17 @@ prepareStructure block entries =
                     )
                     emptyElaborationContext)
         let contextIndices = binderIndices context
-            parameterArguments =
-                [ SourceTerm.sourceTermOccurrence (CBound index) TySet
-                    (LocatedSourceTerm (locate parameter))
-                | parameter <- declaredParameters
-                , let index =
-                        maybe
-                            (impossible
-                                "a structure parameter is absent from its binder context")
-                            fst
-                            (Map.lookup parameter contextIndices)
-                ]
-            subjectIndex =
-                maybe
-                    (impossible
-                        "a structure subject is absent from its binder context")
-                    fst
-                    (Map.lookup (Raw.structLabel structure) contextIndices)
+            subjectIndex = fromMaybe
+                (impossible "a structure subject is absent from its binder context")
+                (Map.lookup (Raw.structLabel structure) contextIndices)
             provisionalAnnotation =
-                ResolvedStructureApplication
-                    structurePhrase completeAnnotatedFields
-                    parameterArguments
+                Schema.StructureLayout (structureId origin) structurePhrase completeAnnotatedFields
             structureContext =
                 annotateBinderContext
                     (Map.singleton subjectIndex provisionalAnnotation)
                     context
-        initialElaboration <- Trans.lift
-            (initialElaborationStateLowering
-                fieldObjectClosure structureContext)
+        initialElaboration <- initialElaborationStateLowering
+            fieldObjectClosure structureContext
         ( ( rawParameterPremises
           , rawParents
           , rawFields
@@ -233,27 +216,17 @@ prepareStructure block entries =
                                         compileSourceTermAsSet
                                         (Raw.structApplicationArguments
                                             parentApplication)
-                                let resolvedApplication =
-                                        ResolvedStructureApplication
-                                            (Schema.structurePhrase
-                                                (Raw.structApplicationPhrase
-                                                    parentApplication))
-                                            (Declaration.resolvedStructureFields
-                                                parent)
-                                            arguments
+                                let annotation = AssertableStructureApplication
+                                        (Declaration.resolvedStructureRegistration parent) arguments
                                 compiledProposition <- compileStructureNotionProposition
-                                    location subject (AssertableStructureApplication
-                                        resolvedApplication (Declaration.resolvedStructureRegistration parent))
+                                    location subject annotation
                                 retainStructureFormationComponent location compiledProposition
-                                pure (resolvedApplication, compiledPropositionCore compiledProposition))
+                                pure (annotation, compiledPropositionCore compiledProposition))
                             (zip (Raw.structParentApplication <$> Raw.structParents structure) parents)
                     let setAvailableFields fields =
                             setElaborationStructureAnnotation
                                 subjectIndex
-                                (ResolvedStructureApplication
-                                    structurePhrase
-                                    fields
-                                    parameterArguments)
+                                provisionalAnnotation {Schema.structureLayoutFields = fields}
                         compileField
                                 (available, compiled)
                                 ( field
@@ -416,7 +389,6 @@ prepareStructure block entries =
                     [(Schema.LocalLawOrdinal ordinal, (lawMarker, lawLocation))
                     | (ordinal, (lawLocation, lawMarker, _)) <- zip [0 ..] checkedAssumptions]
                 }
-            origin = StructureOrigin (declarationSlotModule slot) (declarationSlotOrdinal slot) (structureSlot 0)
         local <- Except.liftEither
             (first (ElaborationStructureSchemaInvalid location)
                 (Schema.checkLocalStructureSchema fieldObjectClosure origin input presentation))

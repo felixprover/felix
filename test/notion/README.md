@@ -9,7 +9,7 @@ identity, or diagnostic as appropriate.
 
 | Example | Executable coverage | Expected outcome |
 | --- | --- | --- |
-| `adjective-readings.tex` | `test/phase9/notion-finite.tex`, `test/phase9/notion-finite-ambiguous.tex`, and lexicon/unit tests | ordinary and structure phrases select their reading statically; a bare adjective with two visible readings is ambiguous; intrinsic `equal to` is unchanged |
+| `adjective-readings.tex` | `test/phase9/notion-finite.tex`, `test/phase9/notion-finite-bare.tex`, `test/phase9/structure-refinement-uses.tex`, and lexicon/unit tests | ordinary and structure phrases select their reading statically; a bare adjective with two visible readings uses its subject's source type; intrinsic `equal to` is unchanged |
 | `formation-contracts.tex` | `test/phase9/notion-direct*.tex`, `test/phase9/notion-structure.tex`, and the compactness library | contract-bearing predicate and provider occurrences require exact domain evidence; a complete structure phrase licenses its own modifier; sibling modifiers do not license one another |
 | `notion-views.tex` | `test/phase9/notion-view*.tex`, `test/phase9/notion-noun-view.tex`, `test/phase9/notion-membership-negative.tex`, and `test/phase9/notion-structure*.tex` | clean theorem-site unary views and generated parent/base views close formation requirements, including direct symbolic membership, non-exporting negative membership, and genuine parameter erasure |
 | `guard-scopes.tex` | `test/phase9/notion-guard*.tex` and proposition-compilation unit tests | checked guards license only their guarded body; implication and other non-conjunction results export no assertions |

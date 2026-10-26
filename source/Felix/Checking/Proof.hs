@@ -3832,8 +3832,8 @@ prepareProofStep fallback context locals inductionBoundary preparedGoal = \case
             either
                 (throwProof . ProofElaborationFailed)
                 pure
-                (Elaboration.extendElaborationContext
-                    ((identity, variable) :| [])
+                (Elaboration.extendSourceElaborationContext
+                    ((identity, variable, SourceTerm.sourceTermOccurrenceSourceType source) :| [])
                     context)
         case Elaboration.elaboratedSetExpressionConstruction preparedBody of
             Nothing -> do

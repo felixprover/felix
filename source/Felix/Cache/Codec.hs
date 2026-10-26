@@ -102,9 +102,9 @@ newtype CacheEpoch = CacheEpoch Word32
 
 currentCacheEpoch :: CacheEpoch
 currentCacheEpoch =
-    -- Recursive definitions extend the formal block grammar and parsed layout.
+    -- Structure result refinements and source-directed adjective resolution.
     -- The kernel calculus and its independently checked TheoryId are unchanged.
-    CacheEpoch 180
+    CacheEpoch 181
 
 cacheEpochValue :: CacheEpoch -> Word32
 cacheEpochValue (CacheEpoch value) =

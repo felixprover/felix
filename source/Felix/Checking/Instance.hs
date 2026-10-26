@@ -1201,6 +1201,7 @@ instanceSyntaxId definition proof target =
             putSemanticGlobalKeyCache
                 (Binding.preparedBindingGlobalKey definition)
             putObjectIdCache (Binding.preparedBindingObjectId definition)
+            putCacheDigest (declarationSyntaxIdDigest (Binding.preparedBindingSyntaxId definition))
             putCanonicalTermCache putObjectIdCache
                 (scopedCoreTerm target)
             putCacheDigest

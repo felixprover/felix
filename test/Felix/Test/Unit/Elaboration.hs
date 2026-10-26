@@ -10,7 +10,7 @@ import Control.Monad.State.Strict qualified as State
 import Control.Monad.Trans.Class (lift)
 import Felix.Checking.Core
 import Felix.Checking.Declaration qualified as Declaration
-import Felix.Module (preludeModuleName, localDeclarationOrdinal)
+import Felix.Module (preludeModuleName, localDeclarationOrdinal, structureSlot)
 import Felix.Checking.Elaboration qualified as Elaboration
 import Felix.Checking.GlobalTyping (GlobalTyping)
 import Felix.Checking.Identity (ObjectId)
@@ -48,7 +48,7 @@ unitTests =
     testGroup "Elaboration"
         [ testCase "abstracts only scoped source terms for the formation reference" scopesReferenceInputs
         , testCase "bounds Core-only abbreviation expansion at its actual use" boundsCoreAbbreviationExpansion
-        , testCase "weakens complete structure parameter occurrences" weakensStructureParameters
+        , testCase "preserves source types through binder and occurrence transformations" preservesSourceTypes
         , testCase "production source templates preserve scope and written structure" encodesScopedSourceTemplates
         , testCase "interns opaque leaves with bounded exact syntax comparisons" internsOpaqueLeaves
         , testCase "whole formula identities survive weakening and exact hash collisions" internsWholeFormulas
@@ -90,7 +90,7 @@ boundsCoreAbbreviationExpansion = do
                 unusedResolver AlwaysMissValidation
                 (Declaration.runProspectiveLoweringDriver
                     (Elaboration.elaborateClaimEnvelopeWithLocalTransparentObject
-                        Nowhere key object [] (statement depth)))
+                        Nowhere key object Nothing [] (statement depth)))
             case driven of
                 Declaration.DriverSucceeded result _ _ -> pure result
                 _ -> assertFailure "Core-only expansion failed outside elaboration" >> fail "unreachable"
@@ -105,8 +105,8 @@ boundsCoreAbbreviationExpansion = do
         Left failure -> assertFailure ("expansion failed differently: " <> show failure)
         Right _ -> assertFailure "duplicating a large actual bypassed the expansion allowance"
 
-weakensStructureParameters :: Assertion
-weakensStructureParameters = do
+preservesSourceTypes :: Assertion
+preservesSourceTypes = do
     original <- expectRight (Elaboration.extendElaborationContext
         ((Elaboration.localId 0, Raw.NamedVar "X") :|
             [(Elaboration.localId 1, Raw.NamedVar "Y")]) Elaboration.emptyElaborationContext)
@@ -123,28 +123,37 @@ weakensStructureParameters = do
         (SourceTerm.sourceOrderedPairTermOccurrence provider (leaf 0)
             (CApp (CApp (CIntrinsic OrderedPair) (CBound 1)) (CBound 0))
             (Elaboration.LocatedSourceTerm Nowhere))
-    let annotated = Elaboration.annotateBinderContext
-            (Map.singleton 0 (Elaboration.ResolvedStructureApplication phrase Map.empty [nested, leaf 1])) original
+    let layout = Schema.StructureLayout
+            (Identity.structureId (Identity.StructureOrigin preludeModuleName
+                (localDeclarationOrdinal 0) (structureSlot 0))) phrase Map.empty
+        annotated = Elaboration.annotateBinderContext (Map.singleton 0 layout) original
     named <- expectRight (Elaboration.extendTypedElaborationContext
         ((Elaboration.localId 2, Raw.NamedVar "p", TyProp) :| []) annotated)
     anonymous <- expectRight (Elaboration.extendTypedAnonymousElaborationContext TySet (Elaboration.localId 3) named)
-    for_ [(annotated, 0), (named, 1), (anonymous, 2)] \(context, shift) -> do
-        case Map.toList (Elaboration.binderStructures context) of
-            [(receiver, Elaboration.ResolvedStructureApplication _ _ [pair, opaque])] -> do
-                receiver @?= shift
-                (left, right) <- maybe (fail "pair was erased by weakening") pure
-                    (SourceTerm.sourceTermOccurrenceOrderedPair pair)
-                SourceTerm.sourceTermOccurrenceCore left @?= CBound (1 + shift)
-                SourceTerm.sourceTermOccurrenceCore right @?= CBound shift
-                retained <- maybe (fail "provider was erased by weakening") pure
-                    (SourceTerm.sourceTermOccurrenceProvider left)
-                SourceTerm.sourceTermProviderHead retained @?= Semantic.GlobalSourceProvider reference
-                (SourceTerm.sourceTermOccurrenceCore <$> toList (SourceTerm.sourceTermProviderArguments retained))
-                    @?= [CBound (1 + shift), CBound shift]
-                SourceTerm.sourceTermOccurrenceCore opaque @?= CBound (1 + shift)
-                assertBool "synthetic leaves remain opaque" (isNothing (SourceTerm.sourceTermOccurrenceProvider opaque))
-                SourceTerm.sourceTermOccurrencePresentation left @?= Elaboration.LocatedSourceTerm Nowhere
-            _ -> fail "structure annotation moved to the wrong receiver"
+    for_ [(annotated, 0), (named, 1), (anonymous, 2)] \(context, shift) ->
+        Elaboration.binderStructures context @?= Map.singleton shift layout
+    let sourceType = SourceTerm.StructureType (Schema.StructureWithSchema layout)
+    refined <- maybe (fail "set refinement was rejected") pure
+        (SourceTerm.refineSourceTermOccurrence (Schema.StructureWithSchema layout) nested)
+    for_ [0, 1, 2] \shift -> do
+        let shifted = SourceTerm.shiftCanonicalSourceTermOccurrence shift 0 refined
+        SourceTerm.sourceTermOccurrenceSourceType shifted @?= sourceType
+        SourceTerm.sourceTermOccurrenceType shifted @?= TySet
+        (left, right) <- maybe (fail "pair was erased by weakening") pure
+            (SourceTerm.sourceTermOccurrenceOrderedPair shifted)
+        SourceTerm.sourceTermOccurrenceCore left @?= CBound (1 + shift)
+        SourceTerm.sourceTermOccurrenceCore right @?= CBound shift
+        retained <- maybe (fail "provider was erased by weakening") pure
+            (SourceTerm.sourceTermOccurrenceProvider left)
+        SourceTerm.sourceTermProviderHead retained @?= Semantic.GlobalSourceProvider reference
+        (SourceTerm.sourceTermOccurrenceCore <$> toList (SourceTerm.sourceTermProviderArguments retained))
+            @?= [CBound (1 + shift), CBound shift]
+    let substituted = SourceTerm.instantiateCanonicalSourceTermOccurrence refined (leaf 0)
+    SourceTerm.sourceTermOccurrenceSourceType substituted @?= sourceType
+    SourceTerm.sourceSupportTemplate id refined @?= SourceTerm.sourceSupportTemplate id nested
+    assertBool "a proposition cannot have a structure type"
+        (isNothing (SourceTerm.refineSourceTermOccurrence Schema.AnyStructure
+            (SourceTerm.sourceTermOccurrence CTruth TyProp ())))
 
 aliasOccurrenceScaling :: Assertion
 aliasOccurrenceScaling = do
