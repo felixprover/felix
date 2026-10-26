@@ -92,6 +92,8 @@ suffix --dump 'a;b' 'pretwo words' '' 'a\q' 'a b'
 
 reject -j lib lib-refresh
 reject -j all spike
+reject -j publish lib-refresh
+reject -j site spike
 reject lib FELIX_STORE=
 # These inputs must reach Make literally, including the shell metacharacters.
 # shellcheck disable=SC2016

@@ -5674,7 +5674,7 @@ renderJustification references = \case
     JustificationAuto markers ->
         renderAutomationJustification references "auto" markers
     JustificationObviousReferences markers ->
-        renderAutomationJustification references "obvious" (Just markers)
+        renderAutomationJustification references "obv" (Just markers)
     JustificationSetExt ->
         toHtml ("by set extensionality" :: Text)
     JustificationStructureExt ->
@@ -5696,13 +5696,28 @@ renderAutomationJustification
     -> Maybe (NonEmpty Marker)
     -> Html ()
 renderAutomationJustification references method markers = do
-    toHtml ("by " <> method)
-    for_ markers \selected -> do
-        toHtml (" using " :: Text)
-        renderMarkerReferences
-            FormalJustificationReference
-            references
-            (toList selected)
+    toHtml ("by " :: Text)
+    case markers of
+        Nothing ->
+            span_
+                (methodAttributes <>
+                    [ class_ "ref-badge has-preview"
+                    , makeAttributes "tabindex" "0"
+                    , makeAttributes "aria-label" "Proof method"
+                    , makeAttributes "aria-describedby" "reference-preview-popup"
+                    ])
+                "[...]"
+        Just selected ->
+            span_ methodAttributes
+                (renderMarkerReferences
+                    FormalJustificationReference
+                    references
+                    (toList selected))
+  where
+    methodAttributes =
+        [ makeAttributes "data-proof-method" method
+        , title_ ("Proof method: " <> method)
+        ]
 
 renderJustificationSuffix :: ReferenceContext -> Justification -> Html ()
 renderJustificationSuffix _ JustificationImplicit = skip

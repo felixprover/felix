@@ -1,6 +1,6 @@
 all: test lib
 
-DEPLOY_DEST ?= vps:/var/www/naproche.org/
+DEPLOY_DEST ?= vps:/var/www/naproche.org/felix/
 RSYNC_FLAGS ?= -az --delete-delay --itemize-changes --exclude=".DS_Store"
 # Capture origin before installing the shared fallback: lib distinguishes an
 # explicit shorthand from the executable's automatic component defaults.
@@ -11,11 +11,11 @@ FELIX_JOBS ?= 8
 STACK_BUILD_FLAGS ?=
 FELIX_VERIFY_FLAGS ?=
 # Resolve aliases before recipes (and parallel prerequisite builds) can run.
-VERIFY_POLICIES := $(sort $(filter lib lib-refresh spike spike-refresh,$(MAKECMDGOALS)) $(if $(filter all,$(or $(MAKECMDGOALS),all)),lib))
+VERIFY_POLICIES := $(sort $(filter lib lib-refresh spike spike-refresh,$(MAKECMDGOALS)) $(if $(filter all site publish,$(or $(MAKECMDGOALS),all)),lib))
 ifneq ($(word 2,$(VERIFY_POLICIES)),)
 $(error Select one verification policy per invocation: $(VERIFY_POLICIES))
 endif
-FELIX_STORE ?= $(if $(filter spike spike-refresh,$(VERIFY_POLICIES)),.cache/spike.sqlite,.cache/library.sqlite)
+FELIX_STORE ?= $(if $(filter spike spike-refresh,$(VERIFY_POLICIES)),.cache/spike.sqlite,$(if $(filter site publish,$(MAKECMDGOALS)),.cache/publication.sqlite,.cache/library.sqlite))
 # Quote literal values for the shell; the validator parses flags without eval.
 shell_quote = '$(subst ','"'"',$(1))'
 ifneq ($(VERIFY_POLICIES),)
@@ -115,6 +115,7 @@ check-obvious-bridge: test-build
 
 check-tools:
 	bash tools/test-library-command.sh
+	python3 -B tools/test_library_site.py
 	python3 -B tools/test_atp_compare.py
 	bash tools/test-runtime-defaults.sh
 
@@ -170,9 +171,14 @@ record-source-scan-surface:
 	benchmark/source-scan/record-production-surface.sh \
 		"$(or $(SOURCE_SCAN_REVISION),HEAD)"
 
-.PHONY: publish
-publish:
-	rsync $(RSYNC_FLAGS) html/ $(DEPLOY_DEST)
+.PHONY: site publish
+site:
+	@mkdir -p $(call shell_quote,$(dir $(FELIX_STORE)))
+	$(MAKE) lib FELIX_STORE=$(call shell_quote,$(FELIX_STORE)) FELIX_VERIFY_FLAGS=$(call shell_quote,$(strip $(FELIX_VERIFY_FLAGS) --html))
+	python3 tools/library-site.py
+
+publish: site
+	rsync $(RSYNC_FLAGS) --chmod=D755,F644 html/ $(call shell_quote,$(DEPLOY_DEST))
 
 PROFILE_TARGETS := profilebaseline profile profileall profilejson profilewarm profilemem profileparser
 .PHONY: $(PROFILE_TARGETS)

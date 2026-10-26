@@ -54,6 +54,7 @@ unitTests = testGroup "HTML renderer"
     , testCase "math envelope failures retain source locations and formal slots" reportsMathEnvelopeLocations
     , testCase "one shared index resolves local and cross-page previews" referencePreviews
     , testCase "missing reference preview data falls back to readable text" missingReferenceFallback
+    , testCase "automation methods differ only in tooltip metadata" automationMethodTooltips
     , testCase "datatype rendering omits unchecked derived facts" datatypeDerivedFactsAreOmitted
     , testCase "recursive definitions render their domain and equations" recursiveDefinitionRendering
     , testCase "inductive carrier contexts do not capture named variables"
@@ -886,7 +887,7 @@ referencePreviews = do
         html
     assertContains
         "two formal references use the grouped reference badge"
-        "Follows by auto using <span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"2 references\""
+        "Follows by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"2 references\""
         html
     assertContains
         "two-reference groups preserve local preview metadata"
@@ -902,7 +903,7 @@ referencePreviews = do
         html
     assertContains
         "calculation justifications stay in their relation row"
-        "class=\"calculation-reason\">by auto using <a href=\"#local_prop\" class=\"ref-badge has-preview\" data-reference-label=\"local_prop\" data-preview-target-id=\"local_prop\""
+        "class=\"calculation-reason\">by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><a href=\"#local_prop\" class=\"ref-badge has-preview\" data-reference-label=\"local_prop\" data-preview-target-id=\"local_prop\""
         html
     assertContains
         "resolved singleton formal references use an accessible compact label"
@@ -941,16 +942,16 @@ referencePreviews = do
         html
     assertNotContains
         "singleton justifications do not use the grouped badge"
-        "class=\"calculation-reason\">by auto using <span class=\"ref-badge has-preview ref-badge-group\""
+        "class=\"calculation-reason\">by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><span class=\"ref-badge has-preview ref-badge-group\""
         html
     assertContains
         "commentary references retain the five-reference group threshold"
         "Commentary cites five references <span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"5 references\""
         html
-    assertContains "large reference lists collapse to an ellipsis trigger" "Follows by auto using <span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"5 references\"" html
+    assertContains "large reference lists collapse to an ellipsis trigger" "Follows by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"5 references\"" html
     assertOrdered
         "five-reference groups preserve every hidden item in citation order"
-        [ "Follows by auto using <span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"5 references\""
+        [ "Follows by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><span class=\"ref-badge has-preview ref-badge-group\" data-preview-group=\"true\" data-reference-label=\"5 references\""
         , "data-reference-label=\"local_prop\" data-preview-link=\"#local_prop\" data-preview-target-id=\"local_prop\""
         , "data-reference-label=\"uses_refs\" data-preview-link=\"#uses_refs\" data-preview-target-id=\"uses_refs\""
         , "data-reference-label=\"calc_refs\" data-preview-link=\"#calc_refs\" data-preview-target-id=\"calc_refs\""
@@ -964,13 +965,40 @@ referencePreviews = do
         html
     assertContains "collapsed references keep current-page item metadata" "data-reference-label=\"group_source\" data-preview-link=\"#group_source\" data-preview-target-id=\"group_source\"" html
     assertContains "collapsed references keep imported item metadata" "data-reference-label=\"imported_prop\" data-preview-link=\"imported-preview#imported_prop\" data-preview-id=\"reference-preview-" html
-    assertNotContains "collapsed references do not inline the long list" "Follows by auto using <a href=\"#local_prop\" class=\"ref-badge has-preview\" data-reference-label=\"local_prop\" data-preview-target-id=\"local_prop\" aria-describedby=\"reference-preview-popup\">local_prop</a>, <a href=\"#uses_refs\"" html
+    assertNotContains "collapsed references do not inline the long list" "Follows by <span data-proof-method=\"auto\" title=\"Proof method: auto\"><a href=\"#local_prop\" class=\"ref-badge has-preview\" data-reference-label=\"local_prop\" data-preview-target-id=\"local_prop\" aria-describedby=\"reference-preview-popup\">local_prop</a>, <a href=\"#uses_refs\"" html
     assertContains "page links the shared stylesheet" "href=\"../../_static/naproche-html.css\"" html
     assertNotContains "page has no inline stylesheet" "<style" html
     assertContains "behaviour loads from the shared external script asset" "src=\"../../_static/naproche-html.js\"" html
     assertNotContains "inline script bundles are not emitted" "<script type=\"text/javascript\">" html
     assertContains "preview statements use a full-width paragraph" "class=\"reference-preview-statement\"" html
     assertContains "preview popup is emitted once" "id=\"reference-preview-popup\"" html
+
+automationMethodTooltips :: Assertion
+automationMethodTooltips = do
+    let render justification = renderSynthetic
+            [ referenceClaimBlock "premise"
+            , referenceClaimBlock "other"
+            , referenceClaimBlock "conclusion"
+            , BlockProof Nowhere (Qed (Just Nowhere) justification) Nowhere
+            ]
+    for_ ["premise" :| [], "premise" :| ["other"]] \markers -> do
+        automatic <- render (JustificationAuto (Just markers))
+        obvious <- render (JustificationObviousReferences markers)
+        assertEqual "the method changes only tooltip metadata"
+            (Text.replace "data-proof-method=\"auto\"" "data-proof-method=\"obv\""
+                (Text.replace "Proof method: auto" "Proof method: obv" automatic))
+            obvious
+        assertContains "proof text introduces the reference directly"
+            "Follows by <span data-proof-method=\"auto\"" automatic
+        assertNotContains "auto is absent from the proof prose" "by auto" automatic
+        assertNotContains "obv is absent from the proof prose" "by obvious" obvious
+        assertNotContains "using is absent from the proof prose" " using " automatic
+    unqualified <- render (JustificationAuto Nothing)
+    assertContains "bare auto retains its method tooltip"
+        "data-proof-method=\"auto\" title=\"Proof method: auto\"" unqualified
+    assertContains "bare auto has a focusable compact tooltip trigger"
+        "tabindex=\"0\" aria-label=\"Proof method\" aria-describedby=\"reference-preview-popup\">[...]</span>"
+        unqualified
 
 missingReferenceFallback :: Assertion
 missingReferenceFallback = do
