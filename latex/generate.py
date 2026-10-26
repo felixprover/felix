@@ -12,6 +12,19 @@ LIBRARY = HERE.parent / "library"
 # Source spellings that differ from their lexicon declaration markers.
 ALIASES = {
     "CoordExpr": "coordinate_expression",
+    "converse": "converse_relation", "downward": "downward_closure",
+    "upward": "upward_closure", "equivalenceClass": "equiv_class",
+    "equivfrompartition": "equivalence_from_partition", "identity": "id",
+    "bipartitions": "bipartitions_of_a_set",
+    "surrealNeg": "surreal_negation", "surrealNegSet": "surreal_negation_set",
+    "birthday": "surreal_birthday", "surrealEq": "surreal_eq_initial",
+    "surrealAddLeft": "surreal_add_left_options",
+    "surrealAddRight": "surreal_add_right_options",
+    "surrealCutBirthdays": "surreal_cut_intervener_birthdays",
+    "surrealStageRec": "surreal_stage_recursion",
+    "uniformMapConverges": "uniform_map_convergence",
+    "tietzeStageInvariant": "tietze_stage_invariant_def",
+    "directLimitMediator": "group_direct_limit_mediator",
     "atBottom": "at_bottom_filter", "atTop": "at_top_filter",
     "cardLe": "cardinal_le", "cardLt": "cardinal_lt",
     "cardOne": "cardinal_one", "cardTwo": "cardinal_two",
@@ -51,7 +64,9 @@ SYMBOLS = dict(zip(
      r"\subset", r"\subseteq", r"\supseteq", r"\sqcup", r"\oplus", r"\top",
      r"\bot", r"\bigwedge", r"\bigvee", r"\bowtie", r"\frown", r"\triangle",
      r"\langle", r"\rangle"], strict=True))
-SYMBOLS.update({"{": r"\{", "}": r"\}", "_": r"\_", "&": r"\&", "#": r"\#", "%": r"\%"})
+SYMBOLS.update({"∐": r"\coprod", "∗": r"\ast", "⊴": r"\unlhd",
+                "⊣": r"\dashv", "α": r"\alpha", "σ": r"\sigma", "η": r"\eta"})
+SYMBOLS.update({"≡": r"\equiv", "⋊": r"\rtimes", "{": r"\{", "}": r"\}", "_": r"\_", "&": r"\&", "#": r"\#", "%": r"\%"})
 
 
 def tex_text(value):
@@ -72,6 +87,12 @@ def mathml(node):
         return "#" + tag[1:]
     children = [mathml(child) for child in node]
     if tag in {"math", "mrow"}:
+        # MathML stretches the surrounding parentheses to the stacked entries.
+        # Let TeX choose matching delimiters too, including inside subscripts.
+        if (len(node) == 3 and node[0].tag == node[2].tag == "mo"
+                and node[0].text == "(" and node[2].text == ")"
+                and node[1].tag == "mfrac" and node[1].get("linethickness") == "0"):
+            return r"\binom{" + mathml(node[1][0]) + "}{" + mathml(node[1][1]) + "}"
         return "".join(children)
     if tag in {"mi", "mo", "mn", "mtext"}:
         value = node.text or ""
@@ -94,6 +115,8 @@ def mathml(node):
         return "{" + children[0] + "}^{" + children[1] + "}"
     if tag == "msubsup":
         return "{" + children[0] + "}_{" + children[1] + "}^{" + children[2] + "}"
+    if tag == "mfrac" and node.get("linethickness") == "0":
+        return r"\genfrac{}{}{0pt}{}{" + children[0] + "}{" + children[1] + "}"
     if tag == "mfrac":
         return r"\frac{" + children[0] + "}{" + children[1] + "}"
     if tag == "msqrt":

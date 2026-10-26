@@ -8,6 +8,7 @@ generate:
 
 check:
 	python3 generate.py --check
+	python3 -m unittest discover -s . -p 'test_*.py'
 
 clean:
 	latexmk -c stdlib.tex
