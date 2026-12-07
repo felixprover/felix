@@ -1270,6 +1270,7 @@ data ClaimKind
     | Composition
     | PlainClaim
     | Classification
+    | Example
     deriving (Show, Eq, Ord, Generic, NFData)
 
 data Block

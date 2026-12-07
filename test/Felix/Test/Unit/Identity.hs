@@ -707,7 +707,7 @@ preservesStreamingCacheDigests = do
         (hashCacheFields "test" ["a", "b"] /= hashCacheFields "test" ["b", "a"])
     assertBool "an empty field differs from no fields"
         (hashCacheFields "test" [] /= hashCacheFields "test" [""])
-    cacheEpochValue currentCacheEpoch @?= 181
+    cacheEpochValue currentCacheEpoch @?= 182
 
 boundsCacheDecoderAllocations :: Assertion
 boundsCacheDecoderAllocations = do

@@ -3199,6 +3199,7 @@ topLevelEnvironmentNames =
         , "proof"
         , "corollary"
         , "proposition"
+        , "example"
         , "classification"
         , "claim"
         , "abbreviation"

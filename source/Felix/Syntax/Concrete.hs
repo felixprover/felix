@@ -1620,6 +1620,7 @@ claimEnv content = asum
     , make Composition <$> envPos "composition" content
     , make PlainClaim <$> envPos "claim" content
     , make Proposition <$> envPos "proposition" content
+    , make Example <$> envPos "example" content
     , make Classification <$> envPos "classification" content
     ]
     where

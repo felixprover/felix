@@ -849,6 +849,10 @@ referencePreviews = do
         "untitled declarations retain marker-first visible leads"
         "<head->Proposition<id->uses_refs</id->."
         html
+    assertContains "formal examples retain their kind and citation anchor"
+        "<example- id=\"calc_refs\" data-preview-kind=\"Example\"" html
+    assertContains "examples display their own heading"
+        "<head->Example<id->calc_refs</id->." html
     assertContains
         "visible target blocks preserve titled preview metadata"
         "id=\"local_prop\" data-preview-kind=\"Proposition\" data-preview-label=\"local_prop\" data-preview-title=\"Local proposition\""

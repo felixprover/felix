@@ -101,10 +101,7 @@ newtype CacheEpoch = CacheEpoch Word32
     deriving stock (Show, Eq, Ord)
 
 currentCacheEpoch :: CacheEpoch
-currentCacheEpoch =
-    -- Structure result refinements and source-directed adjective resolution.
-    -- The kernel calculus and its independently checked TheoryId are unchanged.
-    CacheEpoch 181
+currentCacheEpoch = CacheEpoch 182
 
 cacheEpochValue :: CacheEpoch -> Word32
 cacheEpochValue (CacheEpoch value) =

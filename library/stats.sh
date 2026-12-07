@@ -4,7 +4,7 @@ library_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 rg --no-filename --only-matching \
     --replace '$1' \
-    '^[[:space:]]*\\begin\{(definition|inductive|theorem|lemma|corollary|proposition|composition|claim)\}' \
+    '^[[:space:]]*\\begin\{(definition|inductive|theorem|lemma|corollary|proposition|example|composition|claim)\}' \
     --glob '*.tex' "$library_dir" |
 awk '
     $1 == "definition" || $1 == "inductive" { definitions++ }

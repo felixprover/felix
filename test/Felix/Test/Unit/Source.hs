@@ -964,7 +964,7 @@ detectsParsedPayloadLayoutChanges = do
                 [Parsed.canonicalParsedPayloadBytes payload]
     assertEqual
         "representative parsed payload digest"
-        "b0c63c4d826ff3f955361cadbea3b58b279dabeadfb79f7b248b5f8f16242e6a"
+        "636f9770019f87e59d1786f4118180384d89784786bd7813bf016f3ac1534a26"
         (lowerHexText (Cache.cacheDigestBytes digest))
 
 checksParsedVerbSurfaceCache :: Assertion

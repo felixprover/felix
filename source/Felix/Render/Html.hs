@@ -143,6 +143,7 @@ data BlockPresentationKind
     | InstancePresentation
     | ConstructionPresentation
     | PropositionPresentation
+    | ExamplePresentation
     | TheoremPresentation
     | LemmaPresentation
     | CorollaryPresentation
@@ -178,6 +179,7 @@ blockPresentationKindLabel = \case
     InstancePresentation -> "Instance"
     ConstructionPresentation -> "Construction"
     PropositionPresentation -> "Proposition"
+    ExamplePresentation -> "Example"
     TheoremPresentation -> "Theorem"
     LemmaPresentation -> "Lemma"
     CorollaryPresentation -> "Corollary"
@@ -188,6 +190,7 @@ blockPresentationKindLabel = \case
 claimPresentationKind :: ClaimKind -> BlockPresentationKind
 claimPresentationKind = \case
     Proposition -> PropositionPresentation
+    Example -> ExamplePresentation
     Theorem -> TheoremPresentation
     Lemma -> LemmaPresentation
     Corollary -> CorollaryPresentation
@@ -207,6 +210,7 @@ blockPresentationKindElement = \case
     InstancePresentation -> "instance-"
     ConstructionPresentation -> "construction-"
     PropositionPresentation -> "proposition-"
+    ExamplePresentation -> "example-"
     TheoremPresentation -> "theorem-"
     LemmaPresentation -> "lemma-"
     CorollaryPresentation -> "corollary-"
@@ -507,6 +511,7 @@ blockEnvironmentName = \case
     BlockAxiom{} -> "axiom"
     BlockClaim kind _ _ _ _ -> case kind of
         Proposition -> "proposition"
+        Example -> "example"
         Theorem -> "theorem"
         Lemma -> "lemma"
         Corollary -> "corollary"
