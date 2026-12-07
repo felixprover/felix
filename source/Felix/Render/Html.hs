@@ -3844,8 +3844,7 @@ renderProof hints references = \case
     Contradiction _loc justification ->
         p_ do
             toHtml ("Contradiction" :: Text)
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
     ByCase _loc cases -> do
         p_ "Proof by cases."
         term "proof-" (traverse_ (renderCase hints references) cases)
@@ -3898,8 +3897,7 @@ renderProof hints references = \case
             renderBoundInline hints vars bound
             toHtml (" such that " :: Text)
             renderStmtInline hints stmt
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
         renderProofContinuation hints references proof
     TakeTyped _loc vars coreType stmt justification proof -> do
         p_ do
@@ -3910,22 +3908,19 @@ renderProof hints references = \case
                 renderConcreteTypeMath coreType
             toHtml (" such that " :: Text)
             renderStmtInline hints stmt
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
         renderProofContinuation hints references proof
     TakeNoun _loc np justification proof -> do
         p_ do
             toHtml ("Take " :: Text)
             renderNounPhraseList hints np
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
         renderProofContinuation hints references proof
     Have _loc intro stmt justification proof -> do
         p_ do
             renderHaveIntro intro proof
             renderStmtInline hints stmt
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
         renderProofContinuation hints references proof
     Since
             _premiseLoc premise premiseJustification
@@ -3933,18 +3928,16 @@ renderProof hints references = \case
         p_ do
             toHtml ("Since " :: Text)
             renderStmtInline hints premise
-            renderJustificationSuffix references premiseJustification
-            toHtml (", we have " :: Text)
+            renderJustificationSuffix references premiseJustification ","
+            toHtml (" we have " :: Text)
             renderStmtInline hints claim
-            renderJustificationSuffix references claimJustification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references claimJustification "."
         renderProofContinuation hints references proof
     Suffices _loc stmt justification proof -> do
         p_ do
             toHtml ("It suffices to show that " :: Text)
             renderStmtInline hints stmt
-            renderJustificationSuffix references justification
-            toHtml ("." :: Text)
+            renderJustificationSuffix references justification "."
         renderProofContinuation hints references proof
     Subclaim _loc stmt subproof proof -> do
         if proofStepCount subproof >= nestedProofCollapseThreshold
@@ -4005,13 +3998,10 @@ renderProof hints references = \case
         renderProofTerminal mloc justification = case (mloc, justification) of
             (Nothing, JustificationImplicit) ->
                 skip
-            (Just _, JustificationImplicit) ->
-                p_ "Follows."
             _ ->
                 p_ do
                     toHtml ("Follows" :: Text)
-                    renderJustificationSuffix references justification
-                    toHtml ("." :: Text)
+                    renderJustificationSuffix references justification "."
 
 renderHaveIntro :: HaveIntro -> Proof -> Html ()
 renderHaveIntro intro proof = case intro of
@@ -4214,12 +4204,13 @@ renderCalculationRows hints references = \case
         li_ [class_ "calculation-row"] do
             span_ [class_ "calculation-left"] (inlineMath left)
             span_ [class_ "calculation-relation"] (inlineMath relation)
-            span_ [class_ "calculation-right"] (inlineMath right)
-            case justification of
-                JustificationImplicit -> skip
-                _ -> span_ [class_ "calculation-reason"] do
-                    renderJustification references justification
+            span_ [class_ "calculation-right"]
+                (withBareAutoPreview justification (inlineMath right))
+            for_ (visibleJustification references justification) \reason ->
+                span_ [class_ "calculation-reason"] do
+                    reason
                     toHtml ("." :: Text)
+
 
 calcRelationLinkJustification :: CalcRelationLink -> Justification
 calcRelationLinkJustification
@@ -5674,61 +5665,44 @@ renderSymbolPatternMath :: RenderEnvironment -> SymbolPattern -> Html ()
 renderSymbolPatternMath hints (SymbolPattern symbol vars) =
     renderNotationMath True hints (Contracts.operatorNotation symbol) (ExprVar <$> vars) (renderPatternFallback (mixfixPattern symbol) (renderVarMath <$> vars))
 
-renderJustification :: ReferenceContext -> Justification -> Html ()
-renderJustification references = \case
-    JustificationAuto markers ->
-        renderAutomationJustification references "auto" markers
-    JustificationObviousReferences markers ->
-        renderAutomationJustification references "obv" (Just markers)
-    JustificationSetExt ->
-        toHtml ("by set extensionality" :: Text)
-    JustificationStructureExt ->
-        toHtml ("by structure extensionality" :: Text)
-    JustificationExtensionality ->
-        toHtml ("by extensionality" :: Text)
-    JustificationImplicit ->
-        skip
-    JustificationAssumption ->
-        toHtml ("by assumption" :: Text)
-    JustificationDefinition ->
-        toHtml ("by definition" :: Text)
-    JustificationNotion ->
-        toHtml ("by notion" :: Text)
+renderJustificationSuffix :: ReferenceContext -> Justification -> Text -> Html ()
+renderJustificationSuffix references justification punctuation = do
+    for_ (visibleJustification references justification) \reason -> do
+        toHtml (" " :: Text)
+        reason
+    withBareAutoPreview justification (toHtml punctuation)
 
-renderAutomationJustification
-    :: ReferenceContext
-    -> Text
-    -> Maybe (NonEmpty Marker)
-    -> Html ()
-renderAutomationJustification references method markers = do
-    toHtml ("by " :: Text)
-    case markers of
-        Nothing ->
-            span_
-                (methodAttributes <>
-                    [ class_ "ref-badge has-preview"
-                    , makeAttributes "tabindex" "0"
-                    , makeAttributes "aria-label" "Proof method"
-                    , makeAttributes "aria-describedby" "reference-preview-popup"
-                    ])
-                "[...]"
-        Just selected ->
-            span_ methodAttributes
-                (renderMarkerReferences
-                    FormalJustificationReference
-                    references
-                    (toList selected))
+visibleJustification :: ReferenceContext -> Justification -> Maybe (Html ())
+visibleJustification references = \case
+    JustificationImplicit -> Nothing
+    JustificationAuto Nothing -> Nothing
+    JustificationAuto (Just markers) -> Just (cited "auto" markers)
+    JustificationObviousReferences markers -> Just (cited "obv" markers)
+    JustificationSetExt -> Just "by set extensionality"
+    JustificationStructureExt -> Just "by structure extensionality"
+    JustificationExtensionality -> Just "by extensionality"
+    JustificationAssumption -> Just "by assumption"
+    JustificationDefinition -> Just "by definition"
+    JustificationNotion -> Just "by notion"
   where
-    methodAttributes =
-        [ makeAttributes "data-proof-method" method
-        , title_ ("Proof method: " <> method)
-        ]
+    cited method markers = do
+        toHtml ("by " :: Text)
+        span_ (proofMethodAttributes method)
+            (renderMarkerReferences FormalJustificationReference references (toList markers))
 
-renderJustificationSuffix :: ReferenceContext -> Justification -> Html ()
-renderJustificationSuffix _ JustificationImplicit = skip
-renderJustificationSuffix references justification = do
-    toHtml (" " :: Text)
-    renderJustification references justification
+withBareAutoPreview :: Justification -> Html () -> Html ()
+withBareAutoPreview (JustificationAuto Nothing) =
+    span_ (proofMethodAttributes "auto" <>
+        [ makeAttributes "tabindex" "0"
+        , makeAttributes "aria-describedby" "reference-preview-popup"
+        ])
+withBareAutoPreview _ = id
+
+proofMethodAttributes :: Text -> [Attributes]
+proofMethodAttributes method =
+    [ makeAttributes "data-proof-method" method
+    , title_ ("Proof method: " <> method)
+    ]
 
 renderMarkerReferences
     :: MarkerReferenceUse

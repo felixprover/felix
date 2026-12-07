@@ -853,6 +853,8 @@ referencePreviews = do
         "<example- id=\"calc_refs\" data-preview-kind=\"Example\"" html
     assertContains "examples display their own heading"
         "<head->Example<id->calc_refs</id->." html
+    assertContains "a bare auto premise annotates its comma"
+        "aria-describedby=\"reference-preview-popup\">,</span> we have " html
     assertContains
         "visible target blocks preserve titled preview metadata"
         "id=\"local_prop\" data-preview-kind=\"Proposition\" data-preview-label=\"local_prop\" data-preview-title=\"Local proposition\""
@@ -928,10 +930,12 @@ referencePreviews = do
         "class=\"calculation-row\""
         html
     assertCount
-        "implicit calculation links keep rows without empty reasons"
+        "bare auto and implicit calculation links omit the reason column"
         3
         "class=\"calculation-reason\""
         html
+    assertContains "a bare auto calculation annotates its right-hand side"
+        "class=\"calculation-right\"><span data-proof-method=\"auto\"" html
     assertContains
         "ordinary calculation relations remain visible"
         "<mo>∈</mo>"
@@ -998,10 +1002,9 @@ automationMethodTooltips = do
         assertNotContains "obv is absent from the proof prose" "by obvious" obvious
         assertNotContains "using is absent from the proof prose" " using " automatic
     unqualified <- render (JustificationAuto Nothing)
-    assertContains "bare auto retains its method tooltip"
-        "data-proof-method=\"auto\" title=\"Proof method: auto\"" unqualified
-    assertContains "bare auto has a focusable compact tooltip trigger"
-        "tabindex=\"0\" aria-label=\"Proof method\" aria-describedby=\"reference-preview-popup\">[...]</span>"
+    assertContains "bare auto leaves only the focusable period after Follows"
+        ("<p>Follows<span data-proof-method=\"auto\" title=\"Proof method: auto\" "
+            <> "tabindex=\"0\" aria-describedby=\"reference-preview-popup\">.</span></p>")
         unqualified
 
 missingReferenceFallback :: Assertion
