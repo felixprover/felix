@@ -16,6 +16,7 @@ import Felix.Checking.GlobalTyping (GlobalTyping)
 import Felix.Checking.Identity (ObjectId)
 import Felix.Checking.Identity qualified as Identity
 import Felix.Checking.Foundation qualified as Foundation
+import Felix.Checking.Kernel.Derivation qualified as Derivation
 import Felix.Checking.SourceTerm qualified as SourceTerm
 import Felix.Checking.Notion qualified as Notion
 import Felix.Checking.Notion.Diagnostics qualified as Diagnostics
@@ -318,15 +319,13 @@ replaysReferenceAliases = do
                     query <- Elaboration.elaborateProofNotionEvidenceWithBudget
                         (Notion.initialFormationSearchBudget Notion.defaultFormationSearchLimits) active Nowhere goal
                     case query of
-                        Right (Elaboration.NotionQueryFound evidence, budget) -> do
+                        Right (Elaboration.NotionQueryFound evidence, _) -> do
                             replayed <- Declaration.replayTransientFormationLowering closure evidence (Notion.sourceAssertionFormula goal)
-                            pure (Just (evidence, budget, replayed))
+                            pure (Just (evidence, replayed))
                         _ -> pure Nothing
             driven <- expectRight =<< Declaration.runModuleDriverFreshIO foundation preludeModuleName imports noProver live
             case driven of
-                Declaration.DriverSucceeded (Just (evidence, budget, Right _)) _ _ -> do
-                    assertEqual "live aliases bypass the legacy controller" 0
-                        (Notion.formationSearchCompositePremiseRequests (Notion.formationSearchBudgetStatistics budget))
+                Declaration.DriverSucceeded (Just (evidence, Right _)) _ _ ->
                     when (factTerms /= base || goalTerms /= base)
                         (assertBool "live alias replay retains its defining hypotheses"
                             (Vector.length (Notion.materializedFormationHypotheses evidence) > 1))
@@ -413,14 +412,12 @@ replaysLiveEqualities = do
             driven <- expectRight =<< Declaration.runModuleDriverFreshIO foundation preludeModuleName imports noProver live
             case driven of
                 Declaration.DriverSucceeded (Just (evidence, budget, Right _)) _ _ -> do
-                    assertEqual "ordinary equality bypasses the legacy controller" 0
-                        (Notion.formationSearchCompositePremiseRequests (Notion.formationSearchBudgetStatistics budget))
                     if Notion.sourceAssertionFormula goal == Notion.sourceAssertionFormula fact
                         then do
                             assertEqual "direct evidence retains only its original hypothesis" 1
                                 (Vector.length (Notion.materializedFormationHypotheses evidence))
-                            assertEqual "direct evidence does not prepare the equality index" 0
-                                (Notion.formationSearchEqualitySourceInspections
+                            assertEqual "direct evidence does not inspect equality edges" 0
+                                (Notion.formationSearchEqualityEdgeInspections
                                     (Notion.formationSearchBudgetStatistics budget))
                             assertEqual "direct evidence does not transport through unused aliases" 0
                                 (Notion.formationSearchEqualityTransportSteps
@@ -800,9 +797,14 @@ indexesDirectFormation = do
     foundation <- expectRight Foundation.checkedFoundation
     outer <- extendBinder 0 "A" Elaboration.emptyElaborationContext
     initial <- extendBinder 1 "x" outer
+    let memberLeaf = SourceEvidence.SourceAtom (membershipAssertion Notion.ConjunctionHere)
+        duplicate = checked [TySet, TySet] (CAnd (CAnd membershipFormula CTruth) membershipFormula)
+        leaves = SourceEvidence.SourceAnd (SourceEvidence.SourceAnd memberLeaf (SourceEvidence.SourceResidual Nothing)) memberLeaf
+        newest = Elaboration.formationEvidenceSource (Elaboration.elaborationContextSupport initial)
+            duplicate leaves 84 Elaboration.FormationProofAssumption
+        withTarget = admitFormationSource newest (observedMembership initial)
     costs <- for [0, 128, 1024 :: Natural] \count -> do
-        let withTarget = observedMembership initial
-            insert prior index = do
+        let insert prior index = do
                 let element = COpaqueInteger (fromIntegral index)
                     proposition = checked [TySet, TySet]
                         (CApp (CApp (CIntrinsic Member) element) (CBound 1))
@@ -835,16 +837,18 @@ indexesDirectFormation = do
                 pure (query, replay))
         case result of
             Declaration.DriverSucceeded
-                    (Right (Elaboration.NotionQueryFound evidence, budget), Just (Right _)) _ _ -> do
-                assertEqual "only the exact posting is inspected" 1
+                    (Right (Elaboration.NotionQueryFound evidence, budget), Just (Right replayed)) _ _ -> do
+                assertEqual "direct lookup stops at the first qualifying posting" 1
                     (Notion.formationSearchSourceIndexInspections (Notion.formationSearchBudgetStatistics budget))
                 assertEqual "an exact hit does not select any catalogue producer" Nothing
                     (Map.lookup Diagnostics.SelectedProducer
                         (Diagnostics.operationCounts (Notion.formationSearchBudgetDiagnostics budget)))
                 assertEqual "direct success remains explicit in completion accounting" (Map.singleton Diagnostics.ExactDirect 1)
                     (Diagnostics.outcomeCounts (Notion.formationSearchBudgetDiagnostics budget))
-                assertEqual "selected evidence keeps its original local origin"
-                    [Elaboration.FormationFromProofLocal 42 Elaboration.FormationProofDerivedClaim]
+                assertEqual "the first written leaf takes two projections despite the shorter second path"
+                    3 (Derivation.replayedScopedKernelNodeCount replayed)
+                assertEqual "the newer source precedes an older exact hypothesis"
+                    [Elaboration.FormationFromProofLocal 84 Elaboration.FormationProofAssumption]
                     (Notion.materializedNotionHypothesisOrigin <$> toList (Notion.materializedFormationHypotheses evidence))
                 pure (Notion.formationInferenceWorkUsed budget)
             _ -> assertFailure "indexed direct query failed to replay under weakening" >> pure 0

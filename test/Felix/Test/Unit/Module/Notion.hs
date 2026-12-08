@@ -2041,11 +2041,9 @@ registersProviderResultTheorems = do
             2
             (length (StrictText.splitOn "Suggested repair:" rendered))
 
-    assertLiveFailure label statistics = do
-        assertEqual (label <> " does not run the Composite controller") 0
-            (Notion.formationSearchCompositePremiseRequests statistics)
+    assertLiveFailure label statistics =
         assertBool (label <> " retains the live evaluator's structural work")
-            (Notion.formationSearchViewInspections statistics > 0)
+            (Notion.formationSearchGeneralInspections statistics > 0)
 
 classifiesClosedNamedProviders :: Assertion
 classifiesClosedNamedProviders = do
@@ -2295,7 +2293,7 @@ usesUnconditionalProviderResultTheorems = do
                                             Notion.formationSearchBudgetStatistics
                                                 finalBudget
                                         inferenceLimit =
-                                            inferenceInspections statistics
+                                            Notion.formationSearchInferenceInspections statistics
                                         positive value = max 1 value
                                         tightLimits = fromMaybe
                                             (impossible
@@ -2307,14 +2305,7 @@ usesUnconditionalProviderResultTheorems = do
                                                 (positive
                                                     (Notion.formationSearchRelevantViews
                                                         statistics))
-                                                (positive
-                                                    ( Notion.formationSearchDirectGroundAtoms
-                                                        statistics
-                                                      + Notion.formationSearchDerivedGroundAtoms
-                                                        statistics
-                                                      + Notion.formationSearchIndexedRows
-                                                        statistics
-                                                    ))
+                                                (positive (Notion.formationSearchIndexedRows statistics))
                                                 (positive inferenceLimit)
                                                 64
                                                 16)
@@ -2341,13 +2332,7 @@ usesUnconditionalProviderResultTheorems = do
             firstStatistics <- assertSuccessfulQuery "default" first
             tightStatistics <- assertSuccessfulQuery "tight" tight
             assertEqual "both fresh queries reuse admitted preparation, not query witnesses"
-                (inferenceInspections firstStatistics) (inferenceInspections tightStatistics)
-            assertEqual "the unconditional provider query bypasses the legacy controller"
-                0
-                (Notion.formationSearchCompositePremiseRequests firstStatistics)
-            assertEqual "premise-free application makes no premise request"
-                0
-                (Notion.formationSearchProviderPremiseRequests firstStatistics)
+                (Notion.formationSearchInferenceInspections firstStatistics) (Notion.formationSearchInferenceInspections tightStatistics)
         Declaration.DriverFailed failure _prefix ->
             assertFailure
                 ("unconditional budget query failed: " <> show failure)
@@ -2380,16 +2365,6 @@ usesUnconditionalProviderResultTheorems = do
                 (Vector.length
                     (Notion.materializedFormationImports materialized))
             pure (Notion.formationSearchBudgetStatistics budget)
-
-    inferenceInspections statistics =
-        Notion.formationSearchViewInspections statistics
-            + Notion.formationSearchProviderRuleInspections statistics
-            + Notion.formationSearchCompositeRuleInspections statistics
-            + Notion.formationSearchCompositePremiseRequests statistics
-            + Notion.formationSearchEqualitySourceInspections statistics
-            + Notion.formationSearchEqualityEdgeInspections statistics
-            + Notion.formationSearchEqualityTransportSteps statistics
-            + Notion.formationSearchSourceIndexInspections statistics
 
 cachesUnconditionalProviderResultTheorems :: Assertion
 cachesUnconditionalProviderResultTheorems =
@@ -3250,9 +3225,7 @@ accountsProviderDepthAndBucketWidth = do
             mounts <- generatedFixtureMounts repository directory
             statistics <- rejectedFormationStatistics
                 foundation bootstrap mounts [registration]
-            assertEqual "nested providers do not restart the Composite controller" 0
-                (Notion.formationSearchCompositePremiseRequests statistics)
-            pure (Notion.formationSearchViewInspections statistics)
+            pure (Notion.formationSearchGeneralInspections statistics)
     widthWork <- for [4 :: Int, 16, 64] \width ->
         Temp.withSystemTempDirectory "felix-notion-provider-width" \directory -> do
             let root = directory Posix.</> "root.tex"
@@ -3260,9 +3233,7 @@ accountsProviderDepthAndBucketWidth = do
             mounts <- exactFixtureMounts directory
             statistics <- rejectedFormationStatistics
                 foundation bootstrap mounts []
-            assertEqual "wide rule buckets do not restart the Composite controller" 0
-                (Notion.formationSearchCompositePremiseRequests statistics)
-            pure (Notion.formationSearchViewInspections statistics)
+            pure (Notion.formationSearchGeneralInspections statistics)
     assertBool "nested provider work is charged as depth grows"
         (and (zipWith (<) depthWork (drop 1 depthWork)))
     assertBool "duplicate admitted rules do not increase query inspection work"
@@ -3646,8 +3617,8 @@ checksGroupedFormationContracts = do
     assertEqual "identical leaves reuse their completed search"
         (Notion.formationSearchSourceIndexInspections small) (Notion.formationSearchSourceIndexInspections large)
     assertBool "memo key and target work grows with the written leaf count"
-        (Notion.formationSearchViewInspections large > Notion.formationSearchViewInspections small
-            && Notion.formationSearchViewInspections large < 24 * Notion.formationSearchViewInspections small)
+        (Notion.formationSearchGeneralInspections large > Notion.formationSearchGeneralInspections small
+            && Notion.formationSearchGeneralInspections large < 24 * Notion.formationSearchGeneralInspections small)
     run 64 True >>= \case
         Module.TypedModuleSucceeded{} -> pure ()
         Module.TypedModuleFailed failure _ -> assertFailure (StrictText.unpack (Module.renderTypedModuleFailure failure))
@@ -5970,20 +5941,10 @@ replaysImportedFormationReference = do
                     pure (query, replayed))
             case ordinary of
                 Declaration.DriverSucceeded
-                        (Right (Elaboration.NotionQueryFound evidence, budget), Just (Right _)) _ _ ->
-                    when (label `elem`
-                            [ "notion_package_chain_replay"
-                            , "notion_finite_evidence_from_membership"
-                            , "notion_graph_domain_intro"
-                            , "notion_reference_identity_direct"
-                            , "notion_reference_erased_argument"
-                            ]) do
-                        when (label `notElem` ["notion_reference_identity_direct", "notion_reference_erased_argument"])
-                            (assertBool "the live rule query uses declaration-owned witnesses"
-                                (not (Vector.null (Notion.materializedFormationImports evidence))))
-                        assertEqual "the live rule query bypasses the legacy controller"
-                            0 (Notion.formationSearchCompositePremiseRequests
-                                (Notion.formationSearchBudgetStatistics budget))
+                        (Right (Elaboration.NotionQueryFound evidence, _), Just (Right _)) _ _ ->
+                    when (label `elem` ["notion_package_chain_replay", "notion_finite_evidence_from_membership", "notion_graph_domain_intro"])
+                        (assertBool "the live rule query uses declaration-owned witnesses"
+                            (not (Vector.null (Notion.materializedFormationImports evidence))))
                 _ -> assertFailure "the ordinary scoped query or its replay disagrees with the reference"
 
     relationalTree = \case

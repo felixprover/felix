@@ -138,19 +138,11 @@ unitTests =
         , testCase "rule snapshots select relevance and reject only definition cycles" productionRuleSnapshot
         , testCase "registration reuse preserves snapshots and removes repeated graph preparation" registryReuseScaling
         , testCase "initial views seed support without allowing derived reseeding" productionInitialEvidence
-        , testCase "instantiates atomic templates without erasing shape"
-            instantiatesAtomicTemplateShape
         , testCase "preserves canonical atom and source metadata ordering" preservesSourceAtomOrdering
         , testCase "constructs binary membership atoms by invariant"
             constructsBinaryMembershipAtoms
-        , testCase "rejects rich shapes with mismatched logical evidence"
-            rejectsMismatchedRichGoalEvidence
-        , testCase "retains selected materialized hypothesis origins"
-            retainsMaterializedHypothesisOrigins
         , testCase "transports checked notion evidence through equality"
             transportsCheckedNotionEvidence
-        , testCase "retains direct priority and first-founded composite witnesses"
-            retainsFoundedWitnesses
         , testCase "bounds complete equality-transport chains"
             boundsEqualityTransportChains
         , testCase "materializes and replays growing directed transport chains"
@@ -222,10 +214,6 @@ unitTests =
             preservesOrderedPairsThroughCoreTransformations
         , testCase "substitutes complete source-term occurrences"
             substitutesCompleteSourceTermOccurrences
-        , testCase "queries source-terminal evidence directly"
-            queriesSourceTerminalEvidenceDirectly
-        , testCase "selects duplicate direct witnesses by ordinal"
-            selectsDuplicateDirectWitnessesByOrdinal
         , testCase "rejects a mismatched registered theorem"
             rejectsMismatchedTheorem
         , testCase "rejects sparse view variables without range allocation"
@@ -234,8 +222,8 @@ unitTests =
             validatesProviderResultRuleInvariants
         , testCase "rejects source-terminal nullary classifications"
             rejectsSourceTerminalNullaryClassifications
-        , testCase "shares one budget across provider and unary search"
-            sharesProviderSearchBudget
+        , testCase "attributes work by family within the shared inspection budget"
+            attributesFormationWork
         , testCase "charges cached source-index work to every query budget"
             chargesSourceIndexWork
         ]
@@ -4206,25 +4194,10 @@ binaryProviderReference label ordinal =
                     (Raw.Word label)
                     (Raw.HoleCons Raw.End))))
 
-rejectsMismatchedRichGoalEvidence :: Assertion
-rejectsMismatchedRichGoalEvidence = do
-    fixture <- makeFixture 2
-    evidence <- expectRight
-        (findDirectEvidence fixture (directIndex fixture [(0, 0, "source")]) 0)
-        >>= maybe
-            (assertFailure "the rich-goal fixture had no direct witness"
-                >> fail "unreachable")
-            pure
-    let mismatchedShape = Semantic.StructureAtomTemplate
-            (fixtureHead fixture 1)
-            (Vector.singleton (Core.CBound 0))
-    case Notion.provedRichGoal
-            Notion.groundNotionKeyFromTemplate
-            mismatchedShape
-            evidence of
-        Nothing -> pure ()
-        Just{} -> assertFailure
-            "mismatched rich shape and logical evidence were accepted"
+leftProjection :: Notion.ConjunctionProjection
+leftProjection = State.evalState
+    (Notion.extendConjunctionProjection (const (pure ())) False Notion.rootConjunctionProjection)
+    Notion.emptyConjunctionProjections
 
 countsArenaAllocations :: Assertion
 countsArenaAllocations = do
@@ -4244,8 +4217,8 @@ countsArenaAllocations = do
             (Notion.withFormationWitnessArena \arena ->
                 fst <$> Notion.runFormationConstruction observe (do
                     source <- Notion.prepareFormationHypothesis (charge stop) proposition ("source" :: Text)
-                    _ <- Notion.directFormationEvidence (charge stop) key source (Notion.ConjunctionLeft Notion.ConjunctionHere) 0
-                    _ <- Notion.directFormationEvidence (charge stop) key source (Notion.ConjunctionLeft Notion.ConjunctionHere) 0
+                    _ <- Notion.directFormationEvidence (charge stop) key source leftProjection
+                    _ <- Notion.directFormationEvidence (charge stop) key source leftProjection
                     pure ()) arena)) (0,0)
     case run False of
         (Right (Right ()), counts) -> counts @?= (2,1)
@@ -4268,16 +4241,16 @@ diamondArenaReplay = do
             fst <$> Notion.runFormationConstruction (const (pure ())) (do
                 root <- Notion.prepareFormationHypothesis charge target "seed"
                 first <- Notion.directFormationEvidence charge (Notion.groundNotionKeyFromTemplate (notion 0))
-                    root Notion.ConjunctionHere 0
+                    root Notion.rootConjunctionProjection
                 -- Alternatives must not escape the arena through unused source
                 -- slots or imported facts, even when they were allocated first.
                 _ <- Notion.prepareFormationHypothesis charge (checkedProposition fixture Core.CFalsum) "unused"
                 _ <- Notion.applyFormationRule charge (Notion.FormationViewRule unusedView)
                     (Map.singleton 0 term) [Notion.FormationPremiseEvidenceLeaf first] (Semantic.AtomicLeaf (notion 1))
-                last' <- foldM (\parent _ -> Notion.applyUniversalSource charge
+                last' <- foldM (\parent _ -> Notion.applyProjectedSource charge
                     (Notion.directFormationSourceEvidence (Notion.DirectFormationSource step Notion.ConjunctionHere "step" 1))
-                    (replicate 2 (SourceEvidence.EliminateGuard (Notion.FormationPremiseEvidenceLeaf parent)))
-                    Notion.ConjunctionHere (notion 0)) first [1..size :: Int]
+                    (Projection.ProjectionPlan 0 0 [Projection.ProjectionGuard 1, Projection.ProjectionGuard 0])
+                    Map.empty (replicate 2 (Notion.FormationPremiseEvidenceLeaf parent)) (Semantic.AtomicLeaf (notion 0))) first [1..size :: Int]
                 Notion.selectFormationEvidence charge Notion.defaultFormationSearchLimits last') arena)
     work <- forM [4,16,32,64,128] \size -> do
         let observed@(outcome, used) = run size 1000000
@@ -4391,9 +4364,9 @@ scopedIntroductionReplay = do
         local <- Notion.prepareFormationHypothesis charge guardFormula ("temporary" :: Text)
         inherited <- Notion.prepareFormationHypothesis charge capturedFormula "outer"
         parent <- Notion.directFormationEvidence charge (Notion.groundNotionKeyFromFormula guardFormula)
-            local Notion.ConjunctionHere 0
+            local Notion.rootConjunctionProjection
         outer <- Notion.directFormationEvidence charge (Notion.groundNotionKeyFromFormula capturedFormula)
-            inherited Notion.ConjunctionHere 1
+            inherited Notion.rootConjunctionProjection
         pair <- Notion.composeFormationEvidence charge pairFormula
             (Notion.FormationPremiseEvidenceAnd (Notion.FormationPremiseEvidenceLeaf parent) (Notion.FormationPremiseEvidenceLeaf outer))
         witness <- Notion.composeFormationEvidence charge bodyFormula
@@ -4452,7 +4425,7 @@ scopedIntroductionReplay = do
         whole <- Notion.introduceFormationEvidence charge alignParent Notion.FormationSetIntroduction target guarded
         input <- Notion.prepareFormationHypothesis charge instanceFormula "instance"
         guardProof <- Notion.directFormationEvidence charge (Notion.groundNotionKeyFromTemplate instanceShape)
-            input Notion.ConjunctionHere 0
+            input Notion.rootConjunctionProjection
         witness <- Notion.applyProjectedEvidence charge plan
             (Map.fromList [(0,Core.CBound 0),(1,instanceTerm)])
             [Notion.FormationPremiseEvidenceLeaf whole,Notion.FormationPremiseEvidenceLeaf guardProof]
@@ -4489,7 +4462,7 @@ sharedProjectionReplay = do
                     fst <$> Notion.runFormationConstruction (const (pure ())) (do
                         root <- Notion.prepareFormationHypothesis charge checked "shared source"
                         leaves <- for projections \path -> Notion.FormationPremiseEvidenceLeaf <$>
-                            Notion.directPreparedFormationEvidence charge key root path 0
+                            Notion.directFormationEvidence charge key root path
                         let bundle = foldr1 Notion.FormationPremiseEvidenceAnd leaves
                         Notion.materializeFormationPremiseEvidence charge bounded bundle) arena
             materialize bounded = expectRight =<< expectRight (fst (construct bounded))
@@ -4539,102 +4512,6 @@ measureFormationReplay label size action = do
         putStrLn (label <> ": size=" <> show size <> " replays=20 ns=" <> show (stopped - started))
     pure result
 
-queriesSourceTerminalEvidenceDirectly :: Assertion
-queriesSourceTerminalEvidenceDirectly = do
-    fixture <- makeFixture 1
-    let head' = fixtureHead fixture 0
-        argument = Core.CBound 0
-        shape = Semantic.StructureAtomTemplate
-            head' (Vector.singleton argument)
-        key = Notion.groundNotionKeyFromTemplate shape
-        target = atom fixture head' [argument]
-        projectedSource = Notion.DirectFormationSource
-            (checkedProposition fixture (Core.CAnd target target))
-            (Notion.ConjunctionLeft Notion.ConjunctionHere)
-            ("projected source" :: Text)
-            0
-        projectedEvidence = expectPureRight
-            (selectedDirectEvidence key projectedSource)
-        projectedGoal = fromMaybe
-            (error "projected direct evidence lost its rich shape")
-            (Notion.provedRichGoal
-                Notion.groundNotionKeyFromTemplate shape projectedEvidence)
-        index = Notion.insertUnarySource
-            shape
-            (Just (Notion.UnaryStructurePremise head'))
-            projectedGoal
-            Notion.emptyUnarySourceIndex
-        exactLimits = fromMaybe
-            (error "valid exact direct-query limits were rejected")
-            (Notion.formationSearchLimits 1 1 1 1 2 1)
-        shallowLimits = fromMaybe
-            (error "valid shallow direct-query limits were rejected")
-            (Notion.formationSearchLimits 1 1 1 1 1 1)
-    hit <- expectRight
-        (Notion.findDirectFormationEvidenceWithLimits exactLimits index key)
-    case hit of
-        Notion.FormationFound evidence statistics -> do
-            let materialized = Notion.materializeFormationEvidence exactLimits evidence
-            case toList (Notion.materializedFormationHypotheses materialized) of
-                [hypothesis] ->
-                    assertEqual "the direct query returns the selected origin"
-                        "projected source"
-                        (Notion.materializedNotionHypothesisOrigin hypothesis)
-                hypotheses -> assertFailure
-                    ("the direct query selected " <> show (length hypotheses)
-                        <> " hypotheses")
-            assertEqual "the direct query reports only one direct atom"
-                Notion.emptyFormationSearchStatistics
-                    { Notion.formationSearchDirectGroundAtoms = 1 }
-                statistics
-        Notion.FormationNotFound{} ->
-            assertFailure "an indexed direct source was not found"
-    case Notion.findDirectFormationEvidenceWithLimits shallowLimits index key of
-        Right (Notion.FormationFound evidence _) -> do
-            failed <- replayMaterializedFormation fixture
-                (Notion.materializeFormationEvidence shallowLimits evidence) (checkedProposition fixture target)
-            case failed of
-                Left (Declaration.TransientFormationProofFailed Notion.FormationProofDerivationLimitExceeded{}) -> pure ()
-                _ -> assertFailure "the direct witness escaped its emitted-node limit"
-        _ -> assertFailure "a direct witness was rejected before emission"
-    case Notion.findDirectFormationEvidenceWithLimits
-            exactLimits
-            (Notion.emptyUnarySourceIndex :: TestUnarySourceIndex)
-            key of
-        Right (Notion.FormationNotFound explanation) -> do
-            assertEqual "a terminal miss performs no formation work"
-                Notion.emptyFormationSearchStatistics
-                (Notion.formationFailureStatistics explanation)
-            assertEqual "a terminal miss has no frontier"
-                Nothing
-                (Notion.formationFailureFrontier explanation)
-            assertBool "a terminal miss never considers parameter erasure"
-                (not (Notion.formationFailureConsideredParameterErasure explanation))
-        Right Notion.FormationFound{} ->
-            assertFailure "an absent terminal source was found"
-        Left failure -> assertFailure
-            ("an absent terminal source exhausted a limit: " <> show failure)
-
-
-retainsMaterializedHypothesisOrigins :: Assertion
-retainsMaterializedHypothesisOrigins = do
-    fixture <- makeFixture 1
-    evidence <- expectJust =<< expectRight
-        (findDirectEvidence fixture (directIndex fixture [(0, 0, "nearest")]) 0)
-    let materialized = Notion.materializeFormationEvidence Notion.defaultFormationSearchLimits evidence
-    case toList (Notion.materializedFormationHypotheses materialized) of
-        [hypothesis] -> do
-            assertEqual "selected origin survives materialization"
-                "nearest"
-                (Notion.materializedNotionHypothesisOrigin hypothesis)
-            assertEqual "selected proposition survives materialization"
-                (checkedProposition fixture
-                    (atom fixture (fixtureHead fixture 0) [Core.CBound 0]))
-                (Notion.materializedNotionHypothesisProposition hypothesis)
-        hypotheses -> assertFailure
-            ("expected one materialized hypothesis, got "
-                <> show (length hypotheses))
-
 transportsCheckedNotionEvidence :: Assertion
 transportsCheckedNotionEvidence = do
     fixture <- makeFixture 1
@@ -4675,11 +4552,11 @@ transportsCheckedNotionEvidence = do
             (Notion.formationEqualityTransport
                 parentSource equality Notion.FormationEqualityLeftToRight))
     evidence <- buildWitness do
-        parent <- directWitness (Notion.groundNotionKeyFromTemplate premiseAtom) parentSource
-        Notion.applyEqualityTransportWithLimits (const (pure ())) Notion.defaultFormationSearchLimits
-            (transport :| []) predicate premise target parent premiseAtom targetAtom
-    assertBool "transported evidence records equality use"
-        (Notion.formationEvidenceUsesEquality evidence)
+        root <- Notion.prepareFormationHypothesis (const (pure ())) source origin
+        parent <- Notion.directFormationEvidence (const (pure ()))
+            (Notion.groundNotionKeyFromTemplate premiseAtom) root leftProjection
+        Notion.applyEqualitySubstitutionsWithLimits (const (pure ())) Notion.defaultFormationSearchLimits
+            ((transport, predicate) :| []) premise target parent premiseAtom targetAtom
     assertEqual "one selected equality edge"
         1 (Notion.formationEvidenceEqualityTransportSteps evidence)
     let materialized = Notion.materializeFormationEvidence Notion.defaultFormationSearchLimits evidence
@@ -4732,9 +4609,8 @@ suppliedUniversalReplay = do
         unrelated = membership (Core.CBound 0) (Core.CBound 0)
         unrelatedFormula = checkedProposition fixture unrelated
     let materialized certificate = runWitnesses do
-            direct <- directWitness
-                (Notion.groundNotionKeyFromTemplate (Semantic.MembershipAtomTemplate (Core.CBound 0) (Core.CBound 0)))
-                (Notion.DirectFormationSource unrelatedFormula Notion.ConjunctionHere "unrelated" 0)
+            direct <- directEvidence (Semantic.MembershipAtomTemplate (Core.CBound 0) (Core.CBound 0))
+                unrelatedFormula "unrelated"
             Notion.materializeFormationPremiseEvidence (const (pure ())) Notion.defaultFormationSearchLimits
                 (Notion.FormationPremiseEvidenceAnd (Notion.FormationPremiseEvidenceLeaf direct)
                     (Notion.FormationPremiseEvidenceSupplied
@@ -4822,15 +4698,15 @@ replaysFormationConversion = do
         target = checkedProposition fixture (atom fixture head' [beta (beta term)])
         limits = Notion.defaultFormationSearchLimits
     let original :: Notion.FormationConstruction scope Text IO (Notion.FormationWitness scope Text)
-        original = directEvidence fixture (notion term) source "source" 0
+        original = directEvidence (notion term) source "source"
     evidence <- buildWitness do
         parent <- original
         converted <- Notion.convertFormationEvidence (const (pure ())) middle parent (notion (beta term))
         Notion.convertFormationEvidence (const (pure ())) target converted (notion (beta (beta term)))
     assertEqual "conversion records the requested logical atom"
         (Notion.groundNotionKeyFromTemplate (notion (beta (beta term)))) (Notion.formationEvidenceGroundKey evidence)
-    assertBool "denotation conversion introduces no local equality dependency"
-        (not (Notion.formationEvidenceUsesEquality evidence))
+    assertEqual "denotation conversion introduces no local equality dependency"
+        0 (Notion.formationEvidenceEqualityTransportSteps evidence)
     let materialized = Notion.materializeFormationEvidence limits evidence
     replayed <- expectRight =<< replayMaterializedFormationResult fixture materialized target
     assertEqual "independent replay retains the requested target" target (Derivation.replayedScopedKernelTarget replayed)
@@ -4860,50 +4736,6 @@ replaysFormationConversion = do
             (Notion.FormationProofKernelError KernelProof.ProofStructuralCompositionMismatch{})) -> pure ()
         _ -> assertFailure "conversion accepted a target from another scope"
 
-retainsFoundedWitnesses :: Assertion
-retainsFoundedWitnesses = do
-    fixture <- makeFixture 2
-    view <- unaryView fixture 0 0 1
-    let baseHead = fixtureHead fixture 0
-        head' = fixtureHead fixture 1
-        left = Core.CBound 0
-        middle = Core.CIntrinsic Core.Empty
-        right = Core.canonicalSetInsert middle middle
-        notion term = atom fixture head' [term]
-        predicate = checkedProposition fixture
-            (Core.CLam Core.TySet (notion (Core.CBound 0)))
-        premise = checkedProposition fixture (notion left)
-        target = checkedProposition fixture (notion right)
-        premiseAtom = Semantic.StructureAtomTemplate
-            head' (Vector.singleton left)
-        targetAtom = Semantic.StructureAtomTemplate
-            head' (Vector.singleton right)
-        baseTargetAtom = Semantic.StructureAtomTemplate
-            baseHead (Vector.singleton right)
-        baseTarget = checkedProposition fixture (atom fixture baseHead [right])
-        directTargetSource = Notion.DirectFormationSource
-            target Notion.ConjunctionHere "direct target" 99
-    (oneStep, twoStep, directTarget, viewEvidence) <- runWitnesses do
-        parent <- directEvidence fixture premiseAtom premise "parent" 0
-        one <- transportEvidence fixture predicate premise target parent premiseAtom targetAtom
-            [(left, right, "one step", 8)]
-        two <- transportEvidence fixture predicate premise target parent premiseAtom targetAtom
-            [(left, middle, "first step", 0), (middle, right, "second step", 1)]
-        direct <- directWitness (Notion.groundNotionKeyFromTemplate targetAtom) directTargetSource
-        base <- directEvidence fixture baseTargetAtom baseTarget "view source" 100
-        derived <- Notion.applyFormationRule (const (pure ())) (Notion.FormationViewRule view)
-            (Map.singleton 0 right) [Notion.FormationPremiseEvidenceLeaf base] (Semantic.AtomicLeaf targetAtom)
-        (,,,) <$> selectWitness one <*> selectWitness two <*> selectWitness direct <*> selectWitness derived
-    assertEqual "an exact direct source precedes searched evidence" 0
-        (Notion.formationEvidenceEqualityTransportSteps
-            (Notion.preferDirectFormationEvidence oneStep directTarget))
-    assertEqual "search retains its first founded witness" 1
-        (Notion.formationEvidenceEqualityTransportSteps
-            (Notion.preferDirectFormationEvidence oneStep viewEvidence))
-    assertEqual "later shorter equality paths do not rerank founded evidence" 2
-        (Notion.formationEvidenceEqualityTransportSteps
-            (Notion.preferDirectFormationEvidence twoStep oneStep))
-
 boundsEqualityTransportChains :: Assertion
 boundsEqualityTransportChains = do
     fixture <- makeFixture 1
@@ -4930,8 +4762,8 @@ boundsEqualityTransportChains = do
         (makeTransport fixture)
         ((left, middle, "first", 0) :| [(middle, right, "second", 1)])
     outcome <- Notion.withFormationWitnessArena \arena -> fmap fst (Notion.runFormationConstruction (const (pure ())) (do
-        parent <- directEvidence fixture premiseAtom premise "parent" 0
-        void (Notion.applyEqualityTransportWithLimits (const (pure ())) limits transports predicate premise target parent
+        parent <- directEvidence premiseAtom premise "parent"
+        void (Notion.applyEqualitySubstitutionsWithLimits (const (pure ())) limits (fmap (\edge -> (edge, predicate)) transports) premise target parent
             premiseAtom targetAtom)) arena)
     case outcome of
         Left (Notion.FormationEqualityChainLimitExceeded 1 2) -> pure ()
@@ -4959,7 +4791,7 @@ boundsEqualityTransportChains = do
         cumulative <- expectJust (Notion.formationSearchLimitsWithEqualityChain 64 64 64 4096 10000 256 allowed)
         let build :: Notion.FormationConstruction scope Text IO (Notion.FormationEvidence Text)
             build = do
-                originalWitness <- directEvidence fixture originalAtom original "parent" 100
+                originalWitness <- directEvidence originalAtom original "parent"
                 parent <- Notion.applyEqualitySubstitutionsWithLimits (const (pure ())) cumulative
                     ((forward,firstPredicate) :| []) original parentTarget originalWitness originalAtom parentAtom
                 result <- Notion.applyEqualitySubstitutionsWithLimits (const (pure ())) cumulative
@@ -5020,8 +4852,8 @@ replaysGrowingEqualityTransportChains = do
         let construct :: Notion.FormationSearchLimits -> Core.ScopedCheckedCore Identity.ObjectId
                 -> Notion.FormationConstruction scope Text IO (Notion.FormationWitness scope Text)
             construct bounded target' = do
-                parent <- directEvidence fixture (notionAtom start) parentProposition "parent" 100
-                Notion.applyEqualityTransportWithLimits (const (pure ())) bounded transports predicate premise target' parent
+                parent <- directEvidence (notionAtom start) parentProposition "parent"
+                Notion.applyEqualitySubstitutionsWithLimits (const (pure ())) bounded (fmap (\edge -> (edge, predicate)) transports) premise target' parent
                     (notionAtom start) targetAtom
         evidence <- buildWitness (construct limits target)
         assertEqual "every directed edge survives selection"
@@ -5083,44 +4915,14 @@ selectWitness
     -> Notion.FormationConstruction scope Text m (Notion.FormationEvidence Text)
 selectWitness = Notion.selectFormationEvidence (const (pure ())) Notion.defaultFormationSearchLimits
 
-directWitness
-    :: Monad m => Notion.GroundNotionKey -> Notion.DirectFormationSource Text
-    -> Notion.FormationConstruction scope Text m (Notion.FormationWitness scope Text)
-directWitness key source = do
-    root <- Notion.prepareFormationHypothesis (const (pure ()))
-        (Notion.directSourceProposition source) (Notion.directSourceOrigin source)
-    Notion.directFormationEvidence (const (pure ())) key root
-        (Notion.directSourcePath source) (Notion.directSourceOrdinal source)
-
-selectedDirectEvidence
-    :: Notion.GroundNotionKey -> Notion.DirectFormationSource Text
-    -> Either Notion.FormationSearchError (Notion.FormationEvidence Text)
-selectedDirectEvidence key source = runIdentity (Notion.withFormationWitnessArena \arena ->
-    fst <$> Notion.runFormationConstruction (const (pure ())) (directWitness key source >>= selectWitness) arena)
-
 directEvidence
-    :: Monad m => Fixture
-    -> Semantic.AtomTemplate (Core.CanonicalTerm Identity.ObjectId)
-    -> Core.ScopedCheckedCore Identity.ObjectId -> Text -> Natural
+    :: Monad m => Semantic.AtomTemplate (Core.CanonicalTerm Identity.ObjectId)
+    -> Core.ScopedCheckedCore Identity.ObjectId -> Text
     -> Notion.FormationConstruction scope Text m (Notion.FormationWitness scope Text)
-directEvidence _fixture atom' proposition origin ordinal =
-    directWitness (Notion.groundNotionKeyFromTemplate atom')
-        (Notion.DirectFormationSource proposition Notion.ConjunctionHere origin ordinal)
-
-transportEvidence
-    :: Fixture
-    -> Core.ScopedCheckedCore Identity.ObjectId
-    -> Core.ScopedCheckedCore Identity.ObjectId
-    -> Core.ScopedCheckedCore Identity.ObjectId
-    -> Notion.FormationWitness scope Text
-    -> Semantic.AtomTemplate (Core.CanonicalTerm Identity.ObjectId)
-    -> Semantic.AtomTemplate (Core.CanonicalTerm Identity.ObjectId)
-    -> [(Core.CanonicalTerm Identity.ObjectId, Core.CanonicalTerm Identity.ObjectId, Text, Natural)]
-    -> Notion.FormationConstruction scope Text IO (Notion.FormationWitness scope Text)
-transportEvidence fixture predicate premise target parent premiseAtom targetAtom edges = do
-    transports <- liftIO (expectJust (NonEmpty.nonEmpty edges) >>= traverse (makeTransport fixture))
-    Notion.applyEqualityTransportWithLimits (const (pure ()))
-        Notion.defaultFormationSearchLimits transports predicate premise target parent premiseAtom targetAtom
+directEvidence atom' proposition origin = do
+    root <- Notion.prepareFormationHypothesis (const (pure ())) proposition origin
+    Notion.directFormationEvidence (const (pure ())) (Notion.groundNotionKeyFromTemplate atom')
+        root Notion.rootConjunctionProjection
 
 assertEmittedLimits
     :: Fixture -> Notion.FormationEvidence Text -> Core.ScopedCheckedCore Identity.ObjectId -> Assertion
@@ -5838,33 +5640,18 @@ validatesProviderResultRuleInvariants = do
             (Notion.MaterializedProviderResultGuarded (premise :| []))
             conclusion)
 
-    premiseEvidence <- expectRight
-        (findDirectEvidence fixture (directIndex fixture [(0, 0, "source")]) 0)
-        >>= maybe
-            (assertFailure "the provider premise had no direct witness"
-                >> fail "unreachable")
-            pure
     let resultKey = Notion.groundNotionKeyFromTemplate
             (Semantic.StructureAtomTemplate
                 conclusionHead (Vector.singleton providerValue))
     resultEvidence <- buildWitness do
-        parent <- directEvidence fixture
+        parent <- directEvidence
             (Semantic.StructureAtomTemplate premiseHead (Vector.singleton (Core.CBound 0)))
-            (checkedProposition fixture premise) "source" 0
+            (checkedProposition fixture premise) "source"
         Notion.applyFormationRule (const (pure ())) (Notion.FormationProviderRule visible)
             (Map.singleton 0 (Core.CBound 0)) [Notion.FormationPremiseEvidenceLeaf parent]
             (Semantic.AtomicLeaf (Semantic.StructureAtomTemplate conclusionHead (Vector.singleton providerValue)))
     assertEqual "the provider theorem establishes its exact result atom"
-        (Notion.groundNotionKeyFromTemplate
-            (Semantic.StructureAtomTemplate
-                conclusionHead (Vector.singleton providerValue)))
-        resultKey
-    assertEqual "selected provider steps belong to the final evidence"
-        1 (Notion.formationEvidenceProviderRuleSteps resultEvidence)
-    assertEqual "direct evidence is composite level zero"
-        0 (Notion.formationEvidenceCompositeLevel premiseEvidence)
-    assertEqual "one provider theorem adds one composite level"
-        1 (Notion.formationEvidenceCompositeLevel resultEvidence)
+        resultKey (Notion.formationEvidenceGroundKey resultEvidence)
     unconditionalVisible <- expectRight
         ((uncurry Notion.visibleProviderResultRule)
             unconditionalRule
@@ -5874,12 +5661,6 @@ validatesProviderResultRuleInvariants = do
     unconditionalEvidence <- buildWitness (Notion.applyFormationRule (const (pure ()))
         (Notion.FormationProviderRule unconditionalVisible) (Map.singleton 0 (Core.CBound 0))
         [] (Semantic.AtomicLeaf (Semantic.StructureAtomTemplate conclusionHead (Vector.singleton providerValue))))
-    assertEqual "the premise-free provider theorem contributes one step"
-        1
-        (Notion.formationEvidenceProviderRuleSteps unconditionalEvidence)
-    assertEqual "the premise-free imported leaf is composite level one"
-        1
-        (Notion.formationEvidenceCompositeLevel unconditionalEvidence)
     assertEqual "one universal elimination follows the imported theorem node"
         2
         (Notion.formationEvidenceDerivationNodes unconditionalEvidence)
@@ -6014,81 +5795,6 @@ factFingerprint fixture proposition ordinal =
                 (Identity.checkedPropositionId proposition))
             Authority.cleanAuthoritySafety)
 
-type TestUnarySourceIndex =
-    Notion.UnarySourceIndex
-        (Semantic.AtomTemplate (Core.CanonicalTerm Identity.ObjectId))
-        (Core.CanonicalTerm Identity.ObjectId)
-        Text
-
-directIndex
-    :: Fixture
-    -> [(Natural, Natural, Text)]
-    -> TestUnarySourceIndex
-directIndex fixture =
-    directIndexWithArgument fixture (Core.CBound 0)
-
-directIndexWithArgument
-    :: Fixture
-    -> Core.CanonicalTerm Identity.ObjectId
-    -> [(Natural, Natural, Text)]
-    -> TestUnarySourceIndex
-directIndexWithArgument fixture argument =
-    directIndexMixed fixture
-        . fmap (\(headIndex, ordinal, origin) ->
-            (argument, headIndex, ordinal, origin))
-
-directIndexMixed
-    :: Fixture
-    -> [(Core.CanonicalTerm Identity.ObjectId, Natural, Natural, Text)]
-    -> TestUnarySourceIndex
-directIndexMixed fixture =
-    foldl' (insertDirectTestSource fixture) Notion.emptyUnarySourceIndex
-
-insertDirectTestSource
-    :: Fixture
-    -> TestUnarySourceIndex
-    -> (Core.CanonicalTerm Identity.ObjectId, Natural, Natural, Text)
-    -> TestUnarySourceIndex
-insertDirectTestSource fixture index (argument, headIndex, ordinal, origin) =
-    let head' = fixtureHead fixture headIndex
-        checkedArgument = checkedSet fixture argument
-        proposition = checkedProposition fixture (atom fixture head' [argument])
-        assertion = Notion.structureSourceNotionAssertion
-            head'
-            (Vector.singleton checkedArgument)
-            proposition
-            Notion.ConjunctionHere
-            Nowhere
-        key = Notion.groundNotionKeyFromAssertion assertion
-        shape = Semantic.StructureAtomTemplate
-            head' (Vector.singleton argument)
-        source = Notion.DirectFormationSource
-            proposition Notion.ConjunctionHere origin ordinal
-        evidence = expectPureRight
-            (selectedDirectEvidence key source)
-        proved = fromMaybe
-            (error "a direct test source lost its rich shape")
-            (Notion.provedRichGoal
-                Notion.groundNotionKeyFromTemplate shape evidence)
-    in Notion.insertUnarySource
-        shape
-        (Just (Notion.UnaryStructurePremise head'))
-        proved
-        index
-
-groundKey :: Fixture -> Natural -> Notion.GroundNotionKey
-groundKey fixture headIndex =
-    let head' = fixtureHead fixture headIndex
-        argument = checkedSet fixture (Core.CBound 0)
-        proposition = checkedProposition fixture (atom fixture head' [Core.CBound 0])
-        assertion = Notion.structureSourceNotionAssertion
-            head'
-            (Vector.singleton argument)
-            proposition
-            Notion.ConjunctionHere
-            Nowhere
-    in Notion.groundNotionKeyFromAssertion assertion
-
 checkedSet
     :: Fixture
     -> Core.CanonicalTerm Identity.ObjectId
@@ -6162,66 +5868,6 @@ preservesSourceAtomOrdering = do
     assertEqual "written origin does not affect ordering" (replicate 40 EQ)
         (zipWith compare occurrences spelled)
 
-instantiatesAtomicTemplateShape :: Assertion
-instantiatesAtomicTemplateShape = do
-    fixture <- makeFixture 1
-    let occurrenceArguments
-            :: Vector.Vector (Core.CanonicalTerm Identity.ObjectId)
-        occurrenceArguments = Vector.fromList
-            [ Core.COpaqueInteger 10
-            , Core.COpaqueInteger 20
-            , Core.COpaqueInteger 30
-            ]
-        pattern' word = Raw.TokenCons (Raw.Word word) Raw.End
-        key = Semantic.SemanticNoun
-            (pattern' "sample") (pattern' "samples")
-        owner = Semantic.declarationSlot
-            preludeModuleName (localDeclarationOrdinal 0)
-        globalHead = Semantic.NounNotionHead
-            (Semantic.globalBindingRef owner key)
-        structureHead' = fixtureHead fixture 0
-        argument index = Semantic.TemplateVariable
-            (Semantic.OccurrenceArgumentIx index)
-    assertEqual "global arguments retain repetition and source order"
-        (Just
-            (Semantic.GlobalAtomTemplate
-                globalHead
-                (Vector.fromList
-                    [ Core.COpaqueInteger 30
-                    , Core.COpaqueInteger 10
-                    , Core.COpaqueInteger 30
-                    ])))
-        (Notion.instantiateDirectNotionTemplate
-            occurrenceArguments
-            (Semantic.GlobalAtomTemplate
-                globalHead
-                (Vector.fromList [argument 2, argument 0, argument 2])))
-    assertEqual "structure arguments retain their selected order"
-        (Just
-            (Semantic.StructureAtomTemplate
-                structureHead'
-                (Vector.fromList
-                    [Core.COpaqueInteger 20, Core.COpaqueInteger 10])))
-        (Notion.instantiateDirectNotionTemplate
-            occurrenceArguments
-            (Semantic.StructureAtomTemplate
-                structureHead'
-                (Vector.fromList [argument 1, argument 0])))
-    assertEqual "membership retains its element/set shape"
-        (Just
-            (Semantic.MembershipAtomTemplate
-                (Core.COpaqueInteger 30)
-                (Core.COpaqueInteger 20)))
-        (Notion.instantiateDirectNotionTemplate
-            occurrenceArguments
-            (Semantic.MembershipAtomTemplate (argument 2) (argument 1)))
-    assertEqual "an invalid occurrence argument fails atomically"
-        Nothing
-        (Notion.instantiateDirectNotionTemplate
-            occurrenceArguments
-            (Semantic.GlobalAtomTemplate
-                globalHead (Vector.singleton (argument 3))))
-
 constructsBinaryMembershipAtoms :: Assertion
 constructsBinaryMembershipAtoms = do
     fixture <- makeFixture 1
@@ -6238,10 +5884,6 @@ constructsBinaryMembershipAtoms = do
             assertEqual "membership preserves its element" element actualElement
             assertEqual "membership preserves its set" set actualSet
         _ -> assertFailure "membership assertion changed atomic family"
-    assertEqual "membership ground key has the membership head"
-        (Just Notion.MembershipNotionHeadKey)
-        (Notion.groundNotionHeadKey
-            (Notion.groundNotionKeyFromAssertion assertion))
 
 replayMaterializedFormation
     :: Fixture
@@ -6277,49 +5919,6 @@ replayMaterializedFormationResult fixture evidence target = do
             assertFailure ("formation driver failed: " <> show failure) >> fail "no replay result"
         Declaration.DriverSealFailed failure _prefix ->
             assertFailure ("formation driver did not seal: " <> show failure) >> fail "no replay result"
-
-findDirectEvidence
-    :: Fixture
-    -> TestUnarySourceIndex
-    -> Natural
-    -> Either Notion.FormationSearchError
-        (Maybe (Notion.FormationEvidence Text))
-findDirectEvidence fixture index goal = do
-    outcome <- Notion.findDirectFormationEvidenceWithLimits
-        Notion.defaultFormationSearchLimits index (groundKey fixture goal)
-    pure case outcome of
-        Notion.FormationFound evidence _statistics -> Just evidence
-        Notion.FormationNotFound{} -> Nothing
-
-selectsDuplicateDirectWitnessesByOrdinal :: Assertion
-selectsDuplicateDirectWitnessesByOrdinal = do
-    fixture <- makeFixture 2
-    let preferred = (0, 0, "preferred")
-        displaced = (0, 10, "displaced")
-    for_
-        [ directIndex fixture [displaced, preferred]
-        , directIndex fixture [preferred, displaced]
-        ] \index -> do
-            selected <- selectedDirectOrigin fixture index 0
-            assertEqual "smaller source ordinal wins" "preferred" selected
-
-selectedDirectOrigin
-    :: Fixture
-    -> TestUnarySourceIndex
-    -> Natural
-    -> IO Text
-selectedDirectOrigin fixture index headIndex = do
-    evidence <- expectJust =<< expectRight
-        (findDirectEvidence fixture index headIndex)
-    let materialized = Notion.materializeFormationEvidence Notion.defaultFormationSearchLimits evidence
-    case toList (Notion.materializedFormationHypotheses materialized) of
-        [hypothesis] ->
-            pure (Notion.materializedNotionHypothesisOrigin hypothesis)
-        hypotheses ->
-            assertFailure
-                ("expected one selected direct hypothesis, got "
-                    <> show (length hypotheses))
-                >> fail "unreachable"
 
 rejectsMismatchedTheorem :: Assertion
 rejectsMismatchedTheorem = do
@@ -6379,30 +5978,15 @@ rejectsSparseViewVariables = do
                 failure
         Right{} -> assertFailure "a sparse view-variable context was accepted"
 
-sharesProviderSearchBudget :: Assertion
-sharesProviderSearchBudget = do
+attributesFormationWork :: Assertion
+attributesFormationWork = do
     let limits = fromMaybe
             (error "valid notion test limits were rejected")
             (Notion.formationSearchLimits 8 8 8 2 64 2)
-        providerWork = Notion.emptyFormationSearchStatistics
-            { Notion.formationSearchProviderOccurrences = 1
-            , Notion.formationSearchProviderRuleInspections = 2
-            , Notion.formationSearchProviderPremiseRequests = 2
-            , Notion.formationSearchMaximumProviderDepth = 2
-            }
-    budget <- expectRight
-        (Notion.consumeFormationSearchStatistics
-            providerWork
-            (Notion.initialFormationSearchBudget limits))
+        providerWork = Notion.emptyFormationSearchStatistics {Notion.formationSearchGeneralInspections = 2}
+    budget <- expectRight (Notion.consumeFormationSearchStatistics providerWork
+        (Notion.initialFormationSearchBudget limits))
     let consumed = Notion.formationSearchBudgetStatistics budget
-    assertEqual "provider occurrences are retained"
-        1 (Notion.formationSearchProviderOccurrences consumed)
-    assertEqual "provider registrations are retained"
-        2 (Notion.formationSearchProviderRuleInspections consumed)
-    assertEqual "recursive premise requests are retained"
-        2 (Notion.formationSearchProviderPremiseRequests consumed)
-    assertEqual "maximum provider depth uses maximum, not addition"
-        2 (Notion.formationSearchMaximumProviderDepth consumed)
     attributed <- expectRight (Notion.consumeFormationSearchStatistics providerWork
         (Notion.setFormationRegistrationFamily (Just Diagnostics.ProviderFamily)
             (Notion.initialFormationSearchBudget limits)))
@@ -6414,7 +5998,7 @@ sharesProviderSearchBudget = do
     assertEqual "phase accounting counts physical inspections once" (Map.singleton Diagnostics.Query 2)
         (Diagnostics.phaseInspections (Notion.formationSearchBudgetDiagnostics attributed))
     let proofPhase = Notion.setFormationSearchPhase Diagnostics.Proof budget
-        rejectedDebit = Notion.emptyFormationSearchStatistics {Notion.formationSearchViewInspections = 1}
+        rejectedDebit = Notion.emptyFormationSearchStatistics {Notion.formationSearchSourceIndexInspections = 1}
         recorded = Notion.recordFormationRejectedDebit rejectedDebit proofPhase
     assertEqual "a rejected debit is diagnostic, not performed work" consumed
         (Notion.formationSearchBudgetStatistics recorded)
@@ -6422,9 +6006,9 @@ sharesProviderSearchBudget = do
         (Notion.formationSearchRejectedDebit recorded)
     let exhausted = Notion.consumeFormationSearchStatistics
             Notion.emptyFormationSearchStatistics
-                { Notion.formationSearchViewInspections = 1 }
+                { Notion.formationSearchSourceIndexInspections = 1 }
             budget
-    assertEqual "one later unary inspection shares the provider limit"
+    assertEqual "one later source inspection shares the same limit"
         (Left (Notion.FormationInferenceInspectionLimitExceeded 2 3))
         (fmap (const ()) exhausted)
     case exhausted of
@@ -6442,13 +6026,6 @@ sharesProviderSearchBudget = do
             assertBool "provider-heavy exhaustion does not call the budget a view limit"
                 (not ("view limit" `Text.isInfixOf` rendered))
         Right{} -> assertFailure "the provider-heavy budget unexpectedly remained"
-    assertEqual "provider recursion shares the derivation-depth limit"
-        (Left (Notion.FormationDerivationDepthLimitExceeded 2 3))
-        (fmap (const ())
-            (Notion.consumeFormationSearchStatistics
-                Notion.emptyFormationSearchStatistics
-                    { Notion.formationSearchMaximumProviderDepth = 3 }
-                (Notion.initialFormationSearchBudget limits)))
 
 chargesSourceIndexWork :: Assertion
 chargesSourceIndexWork = do
@@ -6552,8 +6129,8 @@ replaysBackwardFormationRule = for_
     let construct :: Core.CanonicalTerm Identity.ObjectId
             -> Notion.FormationConstruction scope Text IO (Notion.FormationWitness scope Text)
         construct argument' = do
-            left <- directEvidence fixture targetAtom target "left origin" 0
-            right <- directEvidence fixture targetAtom target "right origin" 1
+            left <- directEvidence targetAtom target "left origin"
+            right <- directEvidence targetAtom target "right origin"
             Notion.applyFormationRule (const (pure ())) (Notion.FormationBackwardRule visible)
                 (Map.singleton 0 argument')
                 [Notion.FormationPremiseEvidenceAnd (Notion.FormationPremiseEvidenceLeaf left)

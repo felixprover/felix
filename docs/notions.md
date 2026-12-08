@@ -541,8 +541,9 @@ can fill an unknown parameter inside another operand; a non-singleton class
 constrains the complete operand only. These temporary denotations can exclude
 an incompatible candidate, but supply neither clause inputs nor evidence.
 
-Exact direct evidence is tried first, retaining source/view order and the
-existing direct-cost tie-break. Initial views follow their dependency order.
+Exact direct evidence is tried first. For an atomic goal, Felix uses the newest
+eligible source and its first matching leaf in written order. Initial views
+follow their dependency order.
 Search keeps the first founded witness for each complete evidence key and
 returns the first accepted root answer. Evidence delivery precedes producer
 expansion; alternatives remain in deterministic queues for outstanding demands

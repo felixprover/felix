@@ -11,7 +11,6 @@ module Felix.Checking.Notion
     ( sourceNotionWrittenOrigin
     , withSourceNotionOrigin
     , SourceNotionOccurrence
-    , SourceNotionAssertion
     , sourceAssertionAtom
     , sourceAssertionHead
     , sourceAssertionFormula
@@ -23,12 +22,9 @@ module Felix.Checking.Notion
     , exactStructureSourceNotionAssertion
     , membershipSourceNotionAssertion
     , sourceNotionAssertionFromTemplate
-    , mapSourceNotionAssertion
-    , traverseSourceNotionAssertion
     , traverseSourceNotionAssertionParts
     , mapSourceNotionAssertionPath
     , SourceEqualityOccurrence
-    , SourceEqualityAssertion
     , sourceEqualityLeft
     , sourceEqualityRight
     , sourceEqualityFormula
@@ -50,19 +46,9 @@ module Felix.Checking.Notion
     , projectConjunctionPath
     , NotionHeadKey(..), templateHead
     , GroundNotionKey
-    , groundNotionHeadKey
-    , groundNotionKeyFromAssertion
     , groundNotionKeyTemplate
     , groundNotionKeyFromFormula
     , groundNotionKeyFromTemplate
-    , instantiateDirectNotionTemplate
-    , UnaryPremiseKey(..)
-    , UnarySourceIndex
-    , emptyUnarySourceIndex
-    , insertUnarySource
-    , lookupDirectUnarySource
-    , findDirectFormationEvidenceWithLimits
-    , unarySourcesForPremise
     , DirectFormationSource(..)
     , VisibleNotionView
     , visibleNotionView
@@ -79,19 +65,16 @@ module Felix.Checking.Notion
     , visibleProviderResultRuleSource
     , visibleProviderResultRulePayload
     , visibleProviderResultRuleBinderArity
-    , visibleProviderResultRuleConclusionHead
     , VisibleBackwardNotionRule
     , visibleBackwardNotionRule
     , visibleBackwardNotionRuleSource
     , visibleBackwardNotionRulePayload
     , visibleBackwardNotionRuleBinderArity
-    , visibleBackwardNotionRuleConclusionHead
     , VisibleFiniteEvidenceRule
     , visibleFiniteEvidenceRule
     , visibleFiniteEvidenceRuleSource
     , visibleFiniteEvidenceRulePayload
     , visibleFiniteEvidenceRuleBinderArity
-    , visibleFiniteEvidenceRuleConclusionHead
     , VisibleGraphDomainRule
     , visibleGraphDomainRule
     , visibleGraphDomainRuleSource
@@ -139,22 +122,12 @@ module Felix.Checking.Notion
     , formationWitnessGroundKey
     , formationWitnessDerivationNodes
     , formationWitnessEqualitySteps
-    , preferDirectFormationWitness
     , selectFormationEvidence
-    , ProvedRichGoal
-    , provedRichGoal
-    , provedRichGoalShape
-    , provedRichGoalEvidence
     , formationEvidenceGroundKey
-    , formationEvidenceImports
     , formationEvidenceBranch
     , formationEvidenceDerivationNodes
     , formationEvidenceDerivationDepth
-    , formationEvidenceProviderRuleSteps
-    , formationEvidenceCompositeLevel
-    , formationEvidenceUsesEquality
     , formationEvidenceEqualityTransportSteps
-    , preferDirectFormationEvidence
     , MaterializedNotionHypothesis
     , materializedNotionHypothesis
     , materializedNotionHypothesisProposition
@@ -166,11 +139,9 @@ module Felix.Checking.Notion
     , materializedFormationImports
     , materializeFormationPremiseEvidence
     , materializeFormationEvidence
-    , FormationSearchOutcome(..)
     , FormationFailureFrontier(..)
     , FormationFailureExplanation(..)
     , directFormationEvidence
-    , directPreparedFormationEvidence
     , FormationRuleSource(..)
     , applyFormationRule, formationRuleSourceBranch
     , applyIntroductionRule
@@ -181,7 +152,7 @@ module Felix.Checking.Notion
     , formationSourceEvidenceOrdinal
     , formationSourceEvidenceAliasOrdinals
     , transportFormationSourceWithLimits
-    , applyUniversalSource, applyProjectedSource, applyProjectedEvidence
+    , applyProjectedSource, applyProjectedEvidence
     , suppliedFormationEvidence
     , composeFormationEvidence
     , FormationIntroduction(..), introduceFormationEvidence
@@ -191,7 +162,6 @@ module Felix.Checking.Notion
     , formationEqualityTransport
     , convertFormationEvidence
     , applyEqualitySubstitutionsWithLimits
-    , applyEqualityTransportWithLimits
     , applyWholeEqualitySubstitutionsWithLimits
     ) where
 
@@ -205,7 +175,7 @@ import Felix.Checking.Notion.Projection
 import Felix.Checking.Notion.Introduction (Introduction(..))
 import Felix.Checking.Notion.TermIndex (indexWork)
 import Felix.Checking.Notion.SuppliedUniversal (UniversalAdapter, adapterCost)
-import Felix.Checking.Notion.SourceEvidence (UniversalElimination(..), WrittenOrigin)
+import Felix.Checking.Notion.SourceEvidence (WrittenOrigin)
 import Felix.Checking.Notion.RuleTerm qualified as RuleTerm
 import Felix.Checking.Notion.Diagnostics qualified as Diagnostics
 import Felix.Checking.Semantic
@@ -220,7 +190,6 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except qualified as Except
 import Data.Bifunctor (first)
 import Data.Map.Strict qualified as Map
-import Data.Sequence qualified as Seq
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Word (Word)
@@ -253,8 +222,6 @@ instance (Ord argument, Ord formula)
         => Ord (SourceNotionOccurrence presentation argument formula) where
     compare left right = compare (sourceAssertionIdentity left) (sourceAssertionIdentity right)
 
-type SourceNotionAssertion term = SourceNotionOccurrence () term term
-
 sourceNotionWrittenOrigin
     :: SourceNotionOccurrence presentation argument formula
     -> Maybe WrittenOrigin
@@ -279,8 +246,6 @@ data SourceEqualityOccurrence argument formula = SourceEqualityOccurrence
     !ConjunctionPath
     !Location
     deriving stock (Show, Eq, Ord, Generic)
-
-type SourceEqualityAssertion term = SourceEqualityOccurrence term term
 
 sourceEqualityLeft
     :: SourceEqualityOccurrence argument formula
@@ -417,21 +382,6 @@ sourceNotionAssertionFromTemplate
 sourceNotionAssertionFromTemplate atom formula path location =
     SourceNotionOccurrence atom formula path location Nothing
 
-mapSourceNotionAssertion
-    :: (left -> right)
-    -> SourceNotionAssertion left
-    -> SourceNotionAssertion right
-mapSourceNotionAssertion transform (SourceNotionOccurrence atom formula path location origin) =
-    SourceNotionOccurrence (fmap transform atom) (transform formula) path location origin
-
-traverseSourceNotionAssertion
-    :: Applicative effect
-    => (left -> effect right)
-    -> SourceNotionAssertion left
-    -> effect (SourceNotionAssertion right)
-traverseSourceNotionAssertion transform =
-    traverseSourceNotionAssertionParts transform transform
-
 -- | Traverse atom arguments in their family order, then the asserted formula.
 traverseSourceNotionAssertionParts
     :: Applicative effect
@@ -487,33 +437,6 @@ newtype GroundNotionKey = GroundNotionKey
     (NotionLeaf (AtomTemplate (CanonicalTerm ObjectId)) (ScopedCheckedCore ObjectId))
     deriving stock (Show, Eq, Ord)
 
-groundNotionKeyFromAssertion
-    :: SourceNotionOccurrence
-        presentation
-        (ScopedCheckedCore ObjectId)
-        (ScopedCheckedCore ObjectId)
-    -> GroundNotionKey
-groundNotionKeyFromAssertion = groundNotionKeyFromTemplate . fmap scopedCoreTerm . sourceAssertionAtom
-
--- | Instantiate the notion-0 direct-argument fragment.  Rich provider terms
--- require exact binding resolution and are instantiated by elaboration after
--- contract materialization.
-instantiateDirectNotionTemplate
-    :: Vector term
-    -> NotionTemplate
-    -> Maybe (AtomTemplate term)
-instantiateDirectNotionTemplate occurrenceArguments =
-    traverseAtomTemplateArguments instantiateTerm
-  where
-    instantiateTerm = \case
-        TemplateClosed{} -> Nothing
-        TemplateVariable index -> select index
-        TemplateProvider{} -> Nothing
-        TemplateOrderedPair{} -> Nothing
-
-    select (OccurrenceArgumentIx index) =
-        occurrenceArguments Vector.!? fromIntegral index
-
 groundNotionKeyFromTemplate
     :: AtomTemplate (CanonicalTerm ObjectId)
     -> GroundNotionKey
@@ -526,10 +449,6 @@ groundNotionKeyTemplate :: GroundNotionKey -> Maybe (AtomTemplate (CanonicalTerm
 groundNotionKeyTemplate (GroundNotionKey (AtomicLeaf atom)) = Just atom
 groundNotionKeyTemplate (GroundNotionKey WholeLeaf{}) = Nothing
 
-groundNotionHeadKey :: GroundNotionKey -> Maybe NotionHeadKey
-groundNotionHeadKey = fmap templateHead . groundNotionKeyTemplate
-
-
 formationConclusionIsOperational :: AtomTemplate term -> Bool
 formationConclusionIsOperational = \case
     NegativeAtomTemplate body -> formationConclusionIsOperational body
@@ -538,74 +457,6 @@ formationConclusionIsOperational = \case
     StructureAtomTemplate{} -> True
     MembershipAtomTemplate{} -> True
     ExactStructureAtomTemplate{} -> True
-
-data UnaryPremiseKey
-    = UnaryGlobalPremise !GlobalNotionHead
-    | UnaryStructurePremise !SemanticStructureNotionHead
-    | UnaryMembershipPremise
-    | UnaryExactStructurePremise !SemanticRecordShapeKey
-    | UnaryExactMembershipPremise !SourceProviderHead
-    deriving stock (Show, Eq, Ord)
-
-data UnarySourceBucket richKey rich origin = UnarySourceBucket
-    !(Set richKey)
-    !(Seq.Seq (ProvedRichGoal (AtomTemplate rich) origin))
-
-data UnarySourceIndex richKey rich origin = UnarySourceIndex
-    !(Map
-        GroundNotionKey
-        (ProvedRichGoal (AtomTemplate rich) origin))
-    !(Map UnaryPremiseKey (UnarySourceBucket richKey rich origin))
-
-emptyUnarySourceIndex :: UnarySourceIndex richKey rich origin
-emptyUnarySourceIndex = UnarySourceIndex Map.empty Map.empty
-
-insertUnarySource
-    :: Ord richKey
-    => richKey
-    -> Maybe UnaryPremiseKey
-    -> ProvedRichGoal (AtomTemplate rich) origin
-    -> UnarySourceIndex richKey rich origin
-    -> UnarySourceIndex richKey rich origin
-insertUnarySource richKey premiseKey proved
-        (UnarySourceIndex byGround byPremise) =
-    UnarySourceIndex
-        (Map.insertWith preferDirect groundKey proved byGround)
-        (case premiseKey of
-            Nothing -> byPremise
-            Just key -> Map.alter (Just . insertBucket) key byPremise)
-  where
-    groundKey = formationEvidenceGroundKey (provedRichGoalEvidence proved)
-
-    preferDirect new old =
-        case preferDirectCandidate (provedRichGoalEvidence old) (provedRichGoalEvidence new) of
-            True -> new
-            False -> old
-
-    insertBucket Nothing =
-        UnarySourceBucket (Set.singleton richKey) (Seq.singleton proved)
-    insertBucket (Just bucket@(UnarySourceBucket keys rows))
-        | richKey `Set.member` keys = bucket
-        | otherwise =
-            UnarySourceBucket
-                (Set.insert richKey keys)
-                (rows Seq.|> proved)
-
-lookupDirectUnarySource
-    :: GroundNotionKey
-    -> UnarySourceIndex richKey rich origin
-    -> Maybe (ProvedRichGoal (AtomTemplate rich) origin)
-lookupDirectUnarySource key (UnarySourceIndex byGround _byPremise) =
-    Map.lookup key byGround
-
-unarySourcesForPremise
-    :: UnaryPremiseKey
-    -> UnarySourceIndex richKey rich origin
-    -> [ProvedRichGoal (AtomTemplate rich) origin]
-unarySourcesForPremise key (UnarySourceIndex _byGround byPremise) =
-    case Map.lookup key byPremise of
-        Nothing -> []
-        Just (UnarySourceBucket _keys rows) -> toList rows
 
 data DirectFormationSource origin = DirectFormationSource
     { directSourceProposition :: !(ScopedCheckedCore ObjectId)
@@ -841,14 +692,6 @@ visibleProviderResultRuleBinderArity
         (VisibleProviderResultRule _source _declaration binderArity) =
     binderArity
 
-visibleProviderResultRuleConclusionHead
-    :: VisibleProviderResultRule
-    -> NotionHeadKey
-visibleProviderResultRuleConclusionHead =
-    templateHead
-        . providerResultConclusion
-        . visibleProviderResultRulePayload
-
 data VisibleBackwardNotionRule = VisibleBackwardNotionRule
     !SemanticFactBranch
     !BackwardNotionRule
@@ -934,14 +777,6 @@ visibleBackwardNotionRuleBinderArity
         (VisibleBackwardNotionRule _source _declaration binderArity) =
     binderArity
 
-visibleBackwardNotionRuleConclusionHead
-    :: VisibleBackwardNotionRule
-    -> NotionHeadKey
-visibleBackwardNotionRuleConclusionHead =
-    templateHead
-        . backwardNotionConclusion
-        . visibleBackwardNotionRulePayload
-
 data VisibleFiniteEvidenceRule = VisibleFiniteEvidenceRule
     !SemanticFactBranch
     !FiniteEvidenceRule
@@ -999,15 +834,6 @@ visibleFiniteEvidenceRuleBinderArity
     -> Natural
 visibleFiniteEvidenceRuleBinderArity =
     checkedNotionRuleBinderArity
-        . finiteEvidenceSkeleton
-        . visibleFiniteEvidenceRulePayload
-
-visibleFiniteEvidenceRuleConclusionHead
-    :: VisibleFiniteEvidenceRule
-    -> NotionHeadKey
-visibleFiniteEvidenceRuleConclusionHead =
-    templateHead
-        . checkedNotionRuleConclusion
         . finiteEvidenceSkeleton
         . visibleFiniteEvidenceRulePayload
 
@@ -1127,9 +953,6 @@ premiseTerms (RulePremiseBundles bundles) =
         RulePremiseUniversal universal -> foldMap (foldMap (foldMap toList)) universal
         RulePremiseResidual _ -> []
 
--- | Query-facing buckets built from an already deterministic visible view
--- inventory.  Reverse reachability keeps search expected-directed, while the
--- premise buckets prevent saturation from scanning unrelated registrations.
 data FormationSearchLimits = FormationSearchLimits
     { formationMaximumRelevantHeadEdges :: !Natural
     , formationMaximumRelevantViews :: !Natural
@@ -1224,31 +1047,16 @@ renderFormationSearchError = \case
         "notion checking observed " <> Text.pack (show actual) <> " " <> resource
             <> ", exceeding the configured limit " <> Text.pack (show limit)
 
--- | Transient work performed by one top-level formation query.  Unary-view,
--- provider-rule, and composite-rule inspections remain separate diagnostics.
--- Every newly demanded composite goal is also recorded as a composite premise
--- request.  View, provider, composite, and source-index inspections consume
--- the shared inference-inspection limit; indexed rows consume the shared
--- ground-atom limit.
--- Provider depth composes by maximum; every other field is additive across
--- recursive requests.
+-- | Work charged to a formation query. Indexed rows consume the ground-atom
+-- allowance. General, equality and source inspections share the work allowance.
 data FormationSearchStatistics = FormationSearchStatistics
     { formationSearchRelevantHeadEdges :: !Natural
     , formationSearchRelevantViews :: !Natural
-    , formationSearchDirectGroundAtoms :: !Natural
-    , formationSearchViewInspections :: !Natural
-    , formationSearchDerivedGroundAtoms :: !Natural
-    , formationSearchProviderOccurrences :: !Natural
-    , formationSearchProviderRuleInspections :: !Natural
-    , formationSearchProviderPremiseRequests :: !Natural
-    , formationSearchCompositeRuleInspections :: !Natural
-    , formationSearchCompositePremiseRequests :: !Natural
-    , formationSearchEqualitySourceInspections :: !Natural
+    , formationSearchGeneralInspections :: !Natural
     , formationSearchEqualityEdgeInspections :: !Natural
     , formationSearchEqualityTransportSteps :: !Natural
     , formationSearchSourceIndexInspections :: !Natural
     , formationSearchIndexedRows :: !Natural
-    , formationSearchMaximumProviderDepth :: !Natural
     } deriving stock (Show, Eq)
 
 -- | One requirement group shares structural work across its leaf searches,
@@ -1286,8 +1094,7 @@ formationSearchBudgetMeasurement budget = Diagnostics.emptyMeasurement
         , ("heads.cap", formationMaximumRelevantHeadEdges limits)
         , ("views.used", formationSearchRelevantViews statistics)
         , ("views.cap", formationMaximumRelevantViews limits)
-        , ("rows.used", formationSearchIndexedRows statistics
-            + formationSearchDirectGroundAtoms statistics + formationSearchDerivedGroundAtoms statistics)
+        , ("rows.used", formationSearchIndexedRows statistics)
         , ("rows.cap", formationMaximumGroundAtoms limits)
         ] <> maybe Map.empty (Map.singleton "inference.rejected" . formationSearchInferenceInspections)
             (formationSearchRejectedDebit budget) }
@@ -1342,7 +1149,7 @@ remainingFormationSearchLimits budget =
         , formationMaximumRelevantViews = remaining
             formationMaximumRelevantViews
             formationSearchRelevantViews
-        , formationMaximumGroundAtoms = remainingGroundAtoms
+        , formationMaximumGroundAtoms = remaining formationMaximumGroundAtoms formationSearchIndexedRows
         , formationMaximumInferenceInspections = remaining
             formationMaximumInferenceInspections
             formationSearchInferenceInspections
@@ -1352,13 +1159,6 @@ remainingFormationSearchLimits budget =
     consumed = budgetStatistics budget
     remaining maximumField usedField =
         maximumField limits - min (maximumField limits) (usedField consumed)
-    usedGroundAtoms =
-        formationSearchDirectGroundAtoms consumed
-            + formationSearchDerivedGroundAtoms consumed
-            + formationSearchIndexedRows consumed
-    remainingGroundAtoms =
-        formationMaximumGroundAtoms limits
-            - min (formationMaximumGroundAtoms limits) usedGroundAtoms
 
 consumeFormationSearchStatistics
     :: FormationSearchStatistics
@@ -1369,15 +1169,9 @@ consumeFormationSearchStatistics added budget = do
         (formationSearchRelevantHeadEdges combined)
     checkRelevantViewLimit limits
         (formationSearchRelevantViews combined)
-    checkGroundAtomLimit limits
-        ( formationSearchDirectGroundAtoms combined
-            + formationSearchDerivedGroundAtoms combined
-            + formationSearchIndexedRows combined
-        )
+    checkGroundAtomLimit limits (formationSearchIndexedRows combined)
     checkInferenceInspectionLimit limits
         (formationSearchInferenceInspections combined)
-    checkFormationSearchDepth limits
-        (formationSearchMaximumProviderDepth combined)
     pure budget {budgetStatistics = combined, budgetDiagnostics = attributed}
   where
     limits = budgetLimits budget
@@ -1388,46 +1182,21 @@ consumeFormationSearchStatistics added budget = do
 
 formationSearchInferenceInspections :: FormationSearchStatistics -> Natural
 formationSearchInferenceInspections statistics =
-    formationSearchViewInspections statistics
-        + formationSearchProviderRuleInspections statistics
-        + formationSearchCompositeRuleInspections statistics
-        + formationSearchCompositePremiseRequests statistics
-        + formationSearchEqualitySourceInspections statistics
+    formationSearchGeneralInspections statistics
         + formationSearchEqualityEdgeInspections statistics
         + formationSearchEqualityTransportSteps statistics
         + formationSearchSourceIndexInspections statistics
-
-checkFormationSearchDepth
-    :: FormationSearchLimits
-    -> Natural
-    -> Either FormationSearchError ()
-checkFormationSearchDepth limits depth
-    | depth > formationMaximumDerivationDepth limits =
-        Left
-            (FormationDerivationDepthLimitExceeded
-                (formationMaximumDerivationDepth limits)
-                depth)
-    | otherwise = Right ()
 
 emptyFormationSearchStatistics :: FormationSearchStatistics
 emptyFormationSearchStatistics =
     FormationSearchStatistics
         { formationSearchRelevantHeadEdges = 0
         , formationSearchRelevantViews = 0
-        , formationSearchDirectGroundAtoms = 0
-        , formationSearchViewInspections = 0
-        , formationSearchDerivedGroundAtoms = 0
-        , formationSearchProviderOccurrences = 0
-        , formationSearchProviderRuleInspections = 0
-        , formationSearchProviderPremiseRequests = 0
-        , formationSearchCompositeRuleInspections = 0
-        , formationSearchCompositePremiseRequests = 0
-        , formationSearchEqualitySourceInspections = 0
+        , formationSearchGeneralInspections = 0
         , formationSearchEqualityEdgeInspections = 0
         , formationSearchEqualityTransportSteps = 0
         , formationSearchSourceIndexInspections = 0
         , formationSearchIndexedRows = 0
-        , formationSearchMaximumProviderDepth = 0
         }
 
 addFormationSearchStatistics
@@ -1442,33 +1211,9 @@ addFormationSearchStatistics left right =
         , formationSearchRelevantViews =
             formationSearchRelevantViews left
                 + formationSearchRelevantViews right
-        , formationSearchDirectGroundAtoms =
-            formationSearchDirectGroundAtoms left
-                + formationSearchDirectGroundAtoms right
-        , formationSearchViewInspections =
-            formationSearchViewInspections left
-                + formationSearchViewInspections right
-        , formationSearchDerivedGroundAtoms =
-            formationSearchDerivedGroundAtoms left
-                + formationSearchDerivedGroundAtoms right
-        , formationSearchProviderOccurrences =
-            formationSearchProviderOccurrences left
-                + formationSearchProviderOccurrences right
-        , formationSearchProviderRuleInspections =
-            formationSearchProviderRuleInspections left
-                + formationSearchProviderRuleInspections right
-        , formationSearchProviderPremiseRequests =
-            formationSearchProviderPremiseRequests left
-                + formationSearchProviderPremiseRequests right
-        , formationSearchCompositeRuleInspections =
-            formationSearchCompositeRuleInspections left
-                + formationSearchCompositeRuleInspections right
-        , formationSearchCompositePremiseRequests =
-            formationSearchCompositePremiseRequests left
-                + formationSearchCompositePremiseRequests right
-        , formationSearchEqualitySourceInspections =
-            formationSearchEqualitySourceInspections left
-                + formationSearchEqualitySourceInspections right
+        , formationSearchGeneralInspections =
+            formationSearchGeneralInspections left
+                + formationSearchGeneralInspections right
         , formationSearchEqualityEdgeInspections =
             formationSearchEqualityEdgeInspections left
                 + formationSearchEqualityEdgeInspections right
@@ -1481,10 +1226,6 @@ addFormationSearchStatistics left right =
         , formationSearchIndexedRows =
             formationSearchIndexedRows left
                 + formationSearchIndexedRows right
-        , formationSearchMaximumProviderDepth =
-            max
-                (formationSearchMaximumProviderDepth left)
-                (formationSearchMaximumProviderDepth right)
         }
 
 -- A search answer owns a reference into its requirement's recipe arena.
@@ -1493,7 +1234,6 @@ data FormationMetadata = FormationMetadata
     { metadataGroundKey :: !GroundNotionKey
     , metadataCost :: !FormationDerivationCost
     , metadataSummary :: !FormationSummary
-    , metadataDirectOrdinal :: !(Maybe Natural)
     }
 
 data FormationEvidence origin = FormationEvidence
@@ -1532,17 +1272,17 @@ inFormationArena action = do
 
 type role FormationHypothesisReference nominal representational
 data FormationHypothesisReference scope origin = FormationHypothesisReference
-    !(ScopedCheckedCore ObjectId) !origin !FormationRecipeId
+    !(ScopedCheckedCore ObjectId) !FormationRecipeId
 
 prepareFormationHypothesis
     :: (Monad m, Ord origin) => (Natural -> m ()) -> ScopedCheckedCore ObjectId -> origin
     -> FormationConstruction scope origin m (FormationHypothesisReference scope origin)
 prepareFormationHypothesis charge proposition origin = do
     reference <- inFormationArena (\observe -> arenaHypothesis charge observe (MaterializedNotionHypothesis proposition origin))
-    pure (FormationHypothesisReference proposition origin reference)
+    pure (FormationHypothesisReference proposition reference)
 
 formationHypothesisProposition :: FormationHypothesisReference scope origin -> ScopedCheckedCore ObjectId
-formationHypothesisProposition (FormationHypothesisReference proposition _ _) = proposition
+formationHypothesisProposition (FormationHypothesisReference proposition _) = proposition
 
 formationWitnessGroundKey :: FormationWitness scope origin -> GroundNotionKey
 formationWitnessGroundKey (FormationWitness metadata _) = metadataGroundKey metadata
@@ -1553,12 +1293,6 @@ formationWitnessDerivationNodes (FormationWitness metadata _) = let FormationDer
 formationWitnessEqualitySteps :: FormationWitness scope origin -> Natural
 formationWitnessEqualitySteps (FormationWitness metadata _) = summaryEqualitySteps (metadataSummary metadata)
 
-preferDirectFormationWitness
-    :: FormationWitness scope origin -> FormationWitness scope origin -> FormationWitness scope origin
-preferDirectFormationWitness current@(FormationWitness old _) candidate@(FormationWitness new _)
-    | preferDirectMetadata old new = candidate
-    | otherwise = current
-
 selectFormationEvidence
     :: Monad m => (Natural -> m ()) -> FormationSearchLimits -> FormationWitness scope origin
     -> FormationConstruction scope origin m (FormationEvidence origin)
@@ -1567,38 +1301,8 @@ selectFormationEvidence charge limits (FormationWitness metadata reference) = do
         (formationMaximumDerivationNodes limits, formationMaximumDerivationDepth limits) reference)
     pure (FormationEvidence metadata selected)
 
--- | One operational rich shape coupled to evidence for exactly its erased
--- logical atom.  The constructor is private: clients may retain source shape
--- only after checking this equality at the query boundary.
-data ProvedRichGoal rich origin = ProvedRichGoal
-    !rich
-    !(FormationEvidence origin)
-
-provedRichGoal
-    :: (rich -> GroundNotionKey)
-    -> rich
-    -> FormationEvidence origin
-    -> Maybe (ProvedRichGoal rich origin)
-provedRichGoal erase shape evidence
-    | erase shape == formationEvidenceGroundKey evidence =
-        Just (ProvedRichGoal shape evidence)
-    | otherwise = Nothing
-
-provedRichGoalShape :: ProvedRichGoal rich origin -> rich
-provedRichGoalShape (ProvedRichGoal shape _evidence) = shape
-
-provedRichGoalEvidence
-    :: ProvedRichGoal rich origin
-    -> FormationEvidence origin
-provedRichGoalEvidence (ProvedRichGoal _shape evidence) = evidence
-
 formationEvidenceGroundKey :: FormationEvidence origin -> GroundNotionKey
 formationEvidenceGroundKey (FormationEvidence metadata _) = metadataGroundKey metadata
-
-formationEvidenceImports
-    :: FormationEvidence origin
-    -> Vector SemanticFactOccurrenceFingerprint
-formationEvidenceImports (FormationEvidence _ selected) = materializedFormationImports selected
 
 -- The theorem step establishing the requested atom, after conversions. This
 -- observes the selected witness; it does not infer a branch from a catalog.
@@ -1615,38 +1319,8 @@ formationEvidenceDerivationDepth (FormationEvidence metadata _) =
     let FormationDerivationCost _nodes depth = metadataCost metadata
     in depth
 
-formationEvidenceProviderRuleSteps :: FormationEvidence origin -> Natural
-formationEvidenceProviderRuleSteps (FormationEvidence metadata _) = summaryProviderSteps (metadataSummary metadata)
-
--- A scalar description of the selected proof, never a witness preference.
-formationEvidenceCompositeLevel :: FormationEvidence origin -> Natural
-formationEvidenceCompositeLevel (FormationEvidence metadata _) = summaryCompositeLevel (metadataSummary metadata)
-
-formationEvidenceUsesEquality :: FormationEvidence origin -> Bool
-formationEvidenceUsesEquality = (> 0) . formationEvidenceEqualityTransportSteps
-
 formationEvidenceEqualityTransportSteps :: FormationEvidence origin -> Natural
 formationEvidenceEqualityTransportSteps (FormationEvidence metadata _) = summaryEqualitySteps (metadataSummary metadata)
-
--- Exact direct lookup retains source/view ordinal order and its cost tie-break.
--- Once search has started, founded composite witnesses are never reranked.
-preferDirectFormationEvidence
-    :: FormationEvidence origin -> FormationEvidence origin -> FormationEvidence origin
-preferDirectFormationEvidence current candidate
-    | preferDirectCandidate current candidate = candidate
-    | otherwise = current
-
-preferDirectCandidate :: FormationEvidence origin -> FormationEvidence origin -> Bool
-preferDirectCandidate (FormationEvidence old _) (FormationEvidence new _) = preferDirectMetadata old new
-
-preferDirectMetadata :: FormationMetadata -> FormationMetadata -> Bool
-preferDirectMetadata current candidate = case (metadataDirectOrdinal current, metadataDirectOrdinal candidate) of
-    (Just old, Just new) -> preference new candidate < preference old current
-    (Nothing, Just _) -> True
-    _ -> False
-  where
-    preference ordinal metadata = let FormationDerivationCost nodes depth = metadataCost metadata
-        in (ordinal,nodes,depth)
 
 materializedNotionHypothesis
     :: ScopedCheckedCore ObjectId
@@ -1698,12 +1372,6 @@ materializedFormationImports
         (MaterializedFormationEvidence _hypotheses imports _recipe _limits) =
     imports
 
-
-data FormationSearchOutcome origin
-    = FormationFound
-        !(FormationEvidence origin)
-        !FormationSearchStatistics
-    | FormationNotFound !(FormationFailureExplanation origin)
 
 -- | A source-backed answer retained by a failed expected-directed search.
 -- Greater derivation-node counts rank first; stable order breaks ties.
@@ -1844,8 +1512,6 @@ transportFormationSourceWithLimits limits source steps premise target = do
         (Left (FormationEqualityChainLimitExceeded (formationMaximumEqualityChainLength limits) count))
     pure (FormationSourceEvidence source (Just (steps, premise, target)) cost)
 
-data ImportedApplicationKind = ViewApplication | RuleApplication
-
 data FormationPremiseEvidence scope origin
     = FormationPremiseEvidenceTruth
     | FormationPremiseEvidenceLeaf !(FormationWitness scope origin)
@@ -1865,22 +1531,18 @@ data FormationDerivationCost = FormationDerivationCost !Natural !Natural
     deriving stock (Show, Eq)
 
 data FormationSummary = FormationSummary
-    { summaryProviderSteps :: !Natural
-    , summaryCompositeLevel :: !Natural
-    , summaryEqualitySteps :: !Natural
+    { summaryEqualitySteps :: !Natural
     , summaryBranch :: !(Maybe SemanticFactBranch)
     }
 
 emptyFormationSummary :: FormationSummary
-emptyFormationSummary = FormationSummary 0 0 0 Nothing
+emptyFormationSummary = FormationSummary 0 Nothing
 
 summaryAdd :: Natural -> Natural -> Natural
 summaryAdd left right = min (fromIntegral (maxBound :: Word)) (left + right)
 
 combineFormationSummary :: FormationSummary -> FormationSummary -> FormationSummary
 combineFormationSummary left right = FormationSummary
-    (summaryAdd (summaryProviderSteps left) (summaryProviderSteps right))
-    (max (summaryCompositeLevel left) (summaryCompositeLevel right))
     (summaryAdd (summaryEqualitySteps left) (summaryEqualitySteps right)) Nothing
 
 premiseSummary :: FormationPremiseEvidence scope origin -> FormationSummary
@@ -1901,7 +1563,7 @@ witnessCost (FormationWitness metadata _) = metadataCost metadata
 witnessReference :: FormationWitness scope origin -> FormationRecipeId
 witnessReference (FormationWitness _ reference) = reference
 
-formationMetadata :: GroundNotionKey -> FormationDerivationCost -> FormationSummary -> Maybe Natural -> FormationMetadata
+formationMetadata :: GroundNotionKey -> FormationDerivationCost -> FormationSummary -> FormationMetadata
 formationMetadata key (FormationDerivationCost nodes depth) =
     FormationMetadata key (FormationDerivationCost (summaryAdd nodes 0) (summaryAdd depth 0))
 
@@ -1985,7 +1647,7 @@ composeFormationEvidence
 composeFormationEvidence charge target premises = do
     reference <- buildFormationPremiseRecipe charge premises
     pure (FormationWitness (formationMetadata (groundNotionKeyFromFormula target)
-        (premiseWitnessCost premises) (premiseSummary premises) Nothing) reference)
+        (premiseWitnessCost premises) (premiseSummary premises)) reference)
 
 data FormationIntroduction origin = FormationSetIntroduction | FormationAssumptionIntroduction !origin
 
@@ -2013,7 +1675,7 @@ introduceFormationEvidence charge alignParent introduction target
         _ -> impossible "a scoped formation introduction changed its connective"
     let FormationDerivationCost nodes depth = metadataCost metadata
     pure (FormationWitness (formationMetadata (groundNotionKeyFromFormula target)
-        (FormationDerivationCost (nodes+1) (depth+1)) (metadataSummary metadata) Nothing) result)
+        (FormationDerivationCost (nodes+1) (depth+1)) (metadataSummary metadata)) result)
 
 -- A supplied-universal adapter proves a whole formula. It grants neither a
 -- rich atomic occurrence nor the capability to instantiate a derived result.
@@ -2025,29 +1687,7 @@ suppliedFormationEvidence charge target source adapter = do
     let evidence = FormationPremiseEvidenceSupplied source adapter
     reference <- buildFormationPremiseRecipe charge evidence
     pure (FormationWitness (formationMetadata (groundNotionKeyFromFormula target)
-        (premiseWitnessCost evidence) (premiseSummary evidence) Nothing) reference)
-
--- | Query an exact direct source without preparing or traversing the unary
--- formation graph.  Source-terminal global predicates use this boundary so
--- their evidence can be consumed but never synthesized.
-findDirectFormationEvidenceWithLimits
-    :: FormationSearchLimits
-    -> UnarySourceIndex richKey rich origin
-    -> GroundNotionKey
-    -> Either FormationSearchError (FormationSearchOutcome origin)
-findDirectFormationEvidenceWithLimits limits index goal =
-    case lookupDirectUnarySource goal index of
-        Nothing ->
-            Right
-                (FormationNotFound
-                    (FormationFailureExplanation
-                        emptyFormationSearchStatistics Nothing False))
-        Just proved -> do
-            let evidence = provedRichGoalEvidence proved
-                statistics = emptyFormationSearchStatistics
-                    { formationSearchDirectGroundAtoms = 1 }
-            checkGroundAtomLimit limits 1
-            pure (FormationFound evidence statistics)
+        (premiseWitnessCost evidence) (premiseSummary evidence)) reference)
 
 -- A common application interface over the existing checked registrations.
 -- Constructors retain those registrations, not caller-supplied fingerprints.
@@ -2101,43 +1741,38 @@ applyFormationRule charge source substitution premises conclusion = case source 
     FormationIntroductionRule _ operation -> applyIntroductionRule charge operation substitution premises conclusion
     FormationEliminationRule _ _ plan -> applyProjectedEvidence charge plan substitution premises conclusion
     FormationProjectionRule original plan ->
-        admit (formationRuleSourceBranch original) (projectionSourceArity plan) RuleApplication 0
+        admit (formationRuleSourceBranch original) (projectionSourceArity plan)
     FormationViewRule view -> do
         unaryPremise
         admit (visibleNotionViewSource view) (visibleNotionViewBinderArity view)
-            ViewApplication 0
     FormationNullaryRule classification -> do
         noPremises
         unless (Map.null substitution)
             (impossible "a nullary formation rule received bound arguments")
         unless (visibleNullaryProviderClassificationConclusionKey classification == key)
             (impossible "a nullary formation rule changed its conclusion")
-        admit (visibleNullaryProviderClassificationSource classification) 0 RuleApplication 0
+        admit (visibleNullaryProviderClassificationSource classification) 0
     FormationProviderRule rule -> do
         let arity = visibleProviderResultRuleBinderArity rule
-        kind <- case providerResultPremises (visibleProviderResultRulePayload rule) of
+        case providerResultPremises (visibleProviderResultRulePayload rule) of
             ProviderResultUnconditional -> do
                 noPremises
                 let domain = if arity == 0 then Set.empty else Set.fromList [0 .. arity - 1]
                 unless (Map.keysSet substitution == domain)
                     (impossible "an unconditional provider-result substitution has the wrong dense domain")
-                pure RuleApplication
-            ProviderResultGuarded{} -> groupedPremises >> pure RuleApplication
-        admit (visibleProviderResultRuleSource rule) arity kind 1
+            ProviderResultGuarded{} -> groupedPremises
+        admit (visibleProviderResultRuleSource rule) arity
     FormationBackwardRule rule -> do
         groupedPremises
         admit (visibleBackwardNotionRuleSource rule) (visibleBackwardNotionRuleBinderArity rule)
-            RuleApplication 0
-    FormationFiniteRule rule -> do
+    FormationFiniteRule rule ->
         admit (visibleFiniteEvidenceRuleSource rule) (visibleFiniteEvidenceRuleBinderArity rule)
-            RuleApplication 0
     FormationGraphRule rule -> do
         unaryPremise
         admit (visibleGraphDomainRuleSource rule) (visibleGraphDomainRuleBinderArity rule)
-            RuleApplication 0
     FormationWholeRule rule ->
         admit (visibleWholeConclusionRuleSource rule)
-            (wholeConclusionArity (visibleWholeConclusionRulePayload rule)) RuleApplication 0
+            (wholeConclusionArity (visibleWholeConclusionRulePayload rule))
   where
     key = case conclusion of
         AtomicLeaf atom -> groundNotionKeyFromTemplate atom
@@ -2149,10 +1784,10 @@ applyFormationRule charge source substitution premises conclusion = case source 
     unaryPremise = case premises of
         [FormationPremiseEvidenceLeaf{}] -> pure ()
         _ -> impossible "a unary formation rule lost its atomic premise"
-    admit branch arity kind providerSteps = do
-        let unprojected = case (kind, premises) of
+    admit branch arity = do
+        let unprojected = case (source, premises) of
                 -- Unary views retain their established depth convention.
-                (ViewApplication, [FormationPremiseEvidenceLeaf parent]) ->
+                (FormationViewRule{}, [FormationPremiseEvidenceLeaf parent]) ->
                     let FormationDerivationCost nodes depth = witnessCost parent
                     in FormationDerivationCost (nodes + arity + 2) (max (depth + 1) (arity + 1))
                 _ -> importedApplicationCost arity premises
@@ -2163,11 +1798,7 @@ applyFormationRule charge source substitution premises conclusion = case source 
                         (depth + fromIntegral (length (projectionReverseSteps plan)))
                 _ -> projectedCost
             summary = foldl' combineFormationSummary emptyFormationSummary (premiseSummary <$> premises)
-            increment = case kind of ViewApplication -> 0; RuleApplication -> 1
-            combined = summary
-                { summaryProviderSteps = summaryAdd providerSteps (summaryProviderSteps summary)
-                , summaryCompositeLevel = summaryAdd increment (summaryCompositeLevel summary)
-                , summaryBranch = Just branch }
+            combined = summary {summaryBranch = Just branch}
         initial <- instantiateImportedRecipe charge (semanticFactBranchFact branch) arity substitution
         let sourcePremises = case source of
                 FormationProjectionRule _ plan -> take (fromIntegral (projectionSourcePremises plan)) premises
@@ -2198,7 +1829,7 @@ applyFormationRule charge source substitution premises conclusion = case source 
                         appendFormationRecipe charge (FormationBiconditionalElimination right parent child))
                     projected (reverse (projectionReverseSteps plan))
             _ -> pure projected
-        pure (FormationWitness (formationMetadata key cost combined Nothing) result)
+        pure (FormationWitness (formationMetadata key cost combined) result)
 
 -- The source registration supplies only an admitted query description here.
 -- A logical introduction uses its actual premises, never the registration's
@@ -2236,9 +1867,9 @@ applyProjectedEvidence
     -> NotionLeaf (AtomTemplate (CanonicalTerm ObjectId)) (ScopedCheckedCore ObjectId)
     -> FormationConstruction scope origin m (FormationWitness scope origin)
 applyProjectedEvidence charge plan substitution premises conclusion = case premises of
-    first:_ -> do
-        initial <- buildFormationPremiseRecipe charge first
-        projectEvidence charge initial (premiseWitnessCost first) 0 plan substitution premises conclusion
+    source:_ -> do
+        initial <- buildFormationPremiseRecipe charge source
+        projectEvidence charge initial (premiseWitnessCost source) 0 plan substitution premises conclusion
     [] -> impossible "a whole elimination lost its source witness"
 
 projectEvidence
@@ -2284,37 +1915,8 @@ projectEvidence charge initial initialCost equalitySteps plan substitution premi
             WholeLeaf formula -> groundNotionKeyFromFormula formula
         summary = foldl' combineFormationSummary emptyFormationSummary (premiseSummary <$> premises)
         combined = summary
-            { summaryCompositeLevel = summaryAdd 1 (summaryCompositeLevel summary)
-            , summaryEqualitySteps = summaryAdd equalitySteps (summaryEqualitySteps summary) }
-    pure (FormationWitness (formationMetadata key cost combined Nothing) result)
-
-applyUniversalSource
-    :: (Monad m, Ord origin) => (Natural -> m ()) -> FormationSourceEvidence origin
-    -> [UniversalElimination (CanonicalTerm ObjectId) (FormationPremiseEvidence scope origin)]
-    -> ConjunctionPath -> AtomTemplate (CanonicalTerm ObjectId)
-    -> FormationConstruction scope origin m (FormationWitness scope origin)
-applyUniversalSource charge source steps path conclusion = do
-    initial <- buildSourceEvidenceRecipe charge source
-    applied <- foldM (\parent -> \case
-        EliminateBinder argument -> appendFormationRecipe charge (FormationForallElimination parent argument)
-        EliminateGuard premise -> do
-            child <- buildFormationPremiseRecipe charge premise
-            appendFormationRecipe charge (FormationImplicationElimination parent child)) initial steps
-    projected <- projectFormationRecipe charge path applied
-    let FormationDerivationCost nodes depth = foldl' stepCost (sourceEvidenceCost source) steps
-        projections = conjunctionPathLength path
-        cost = FormationDerivationCost (nodes + projections) (depth + projections)
-        summary = foldl' combineFormationSummary emptyFormationSummary
-            [premiseSummary premise | EliminateGuard premise <- steps]
-        combined = summary
-            { summaryCompositeLevel = summaryAdd 1 (summaryCompositeLevel summary)
-            , summaryEqualitySteps = summaryAdd (fst (sourceEvidenceEqualitySummary source)) (summaryEqualitySteps summary) }
-    pure (FormationWitness (formationMetadata (groundNotionKeyFromTemplate conclusion) cost combined Nothing) projected)
-  where
-    stepCost (FormationDerivationCost nodes depth) = \case
-        EliminateBinder _ -> FormationDerivationCost (nodes + 1) (depth + 1)
-        EliminateGuard premise -> let FormationDerivationCost childNodes childDepth = premiseWitnessCost premise
-            in FormationDerivationCost (nodes + childNodes + 1) (max depth childDepth + 1)
+            { summaryEqualitySteps = summaryAdd equalitySteps (summaryEqualitySteps summary) }
+    pure (FormationWitness (formationMetadata key cost combined) result)
 
 -- | Retain evidence for an exact denotation answer. Conversion grants no
 -- source shape or additional premise authority; the caller must retain that
@@ -2329,32 +1931,8 @@ convertFormationEvidence charge target (FormationWitness metadata parent) conclu
     let FormationDerivationCost nodes depth = metadataCost metadata
         cost = FormationDerivationCost (nodes + 1) (depth + 1)
     pure (FormationWitness (formationMetadata (groundNotionKeyFromTemplate conclusion)
-        cost (metadataSummary metadata) Nothing) reference)
+        cost (metadataSummary metadata)) reference)
 
--- | Transport one already selected logical atom along an exact checked
--- equality chain.  The predicate abstracts only the distinguished notion
--- focus.  Rich provider identity remains a concern of the elaboration-side
--- premise and conclusion shapes; this witness records only logical evidence.
-applyEqualityTransportWithLimits
-    :: (Monad m, Ord origin) => (Natural -> m ()) -> FormationSearchLimits
-    -> NonEmpty (FormationEqualityTransport origin)
-    -> ScopedCheckedCore ObjectId
-    -> ScopedCheckedCore ObjectId
-    -> ScopedCheckedCore ObjectId
-    -> FormationWitness scope origin
-    -> AtomTemplate (CanonicalTerm ObjectId)
-    -> AtomTemplate (CanonicalTerm ObjectId)
-    -> FormationConstruction scope origin m (FormationWitness scope origin)
-applyEqualityTransportWithLimits charge limits transports predicate premise target parent premiseAtom conclusionAtom = do
-    unless (compatibleTransportChain predicate premise target transports)
-        (impossible "an equality-transport chain has incompatible scope or adjacent endpoints")
-    applyEqualitySubstitutionsWithLimits charge limits
-        ((\transport -> (transport, predicate)) <$> transports)
-        premise target parent premiseAtom conclusionAtom
-
--- Each substitution may address a different position in the proposition.
--- The checked replay attaches every step to the preceding result; a sequence
--- cannot acquire authority merely by supplying well-typed predicates.
 applyEqualitySubstitutionsWithLimits
     :: (Monad m, Ord origin) => (Natural -> m ()) -> FormationSearchLimits
     -> NonEmpty (FormationEqualityTransport origin, ScopedCheckedCore ObjectId)
@@ -2397,7 +1975,7 @@ substituteFormationEquality charge limits steps premise target
         (lift (Except.throwE (FormationEqualityChainLimitExceeded (formationMaximumEqualityChainLength limits) equalityCount)))
     reference <- buildEqualityTransportRecipe charge premise target steps parent
     let summary = (metadataSummary metadata) {summaryEqualitySteps = equalityCount}
-    pure (FormationWitness (formationMetadata targetKey cost summary Nothing) reference)
+    pure (FormationWitness (formationMetadata targetKey cost summary) reference)
 
 validateSubstitutionScopes
     :: NonEmpty (FormationEqualityTransport origin, ScopedCheckedCore ObjectId)
@@ -2412,47 +1990,6 @@ validateSubstitutionScopes steps premise target = do
     unless (scopedCoreType premise == TyProp && scopedCoreType target == TyProp
             && scopedCoreContext target == context && all validStep steps)
         (impossible "equality substitutions have incompatible scopes or predicates")
-
-compatibleTransportChain
-    :: ScopedCheckedCore ObjectId
-    -> ScopedCheckedCore ObjectId
-    -> ScopedCheckedCore ObjectId
-    -> NonEmpty (FormationEqualityTransport origin)
-    -> Bool
-compatibleTransportChain predicate premise target transports =
-    scopedCoreType predicate == TyArrow TySet TyProp
-        && scopedCoreType premise == TyProp
-        && scopedCoreType target == TyProp
-        && all ((== context) . transportContext) transportList
-        && scopedCoreContext premise == context
-        && scopedCoreContext target == context
-        && and
-            [ firstTarget == laterSource
-            | (firstTarget, laterSource) <- zip targets (drop 1 sources)
-            ]
-  where
-    transportList = toList transports
-    firstEndpoint :| remainingEndpoints = transportEndpoints <$> transports
-    endpointChain = firstEndpoint : remainingEndpoints
-    context = scopedCoreContext predicate
-    sources = fst <$> endpointChain
-    targets = snd <$> endpointChain
-
-transportContext :: FormationEqualityTransport origin -> [CoreType]
-transportContext
-        (FormationEqualityTransport _source equality _direction) =
-    scopedCoreContext equality
-
-transportEndpoints
-    :: FormationEqualityTransport origin
-    -> (CanonicalTerm ObjectId, CanonicalTerm ObjectId)
-transportEndpoints
-        (FormationEqualityTransport _source equality direction) =
-    case scopedCoreTerm equality of
-        CEq TySet left right -> case direction of
-            FormationEqualityLeftToRight -> (left, right)
-            FormationEqualityRightToLeft -> (right, left)
-        _ -> impossible "a checked notion transport ceased to be a set equality"
 
 extendTransportCost
     :: FormationDerivationCost
@@ -2542,21 +2079,12 @@ instantiateImportedRecipe charge fingerprint binderArity substitution = do
 
 directFormationEvidence
     :: Monad m => (Natural -> m ()) -> GroundNotionKey -> FormationHypothesisReference scope origin
-    -> ConjunctionPath -> Natural -> FormationConstruction scope origin m (FormationWitness scope origin)
-directFormationEvidence charge key (FormationHypothesisReference _ _ parent) path ordinal = do
-    reference <- projectFormationRecipe charge path parent
-    let projections = conjunctionPathLength path
-        cost = FormationDerivationCost (projections + 1) projections
-    pure (FormationWitness (formationMetadata key cost emptyFormationSummary (Just ordinal)) reference)
-
-directPreparedFormationEvidence
-    :: Monad m => (Natural -> m ()) -> GroundNotionKey -> FormationHypothesisReference scope origin
-    -> ConjunctionProjection -> Natural -> FormationConstruction scope origin m (FormationWitness scope origin)
-directPreparedFormationEvidence charge key (FormationHypothesisReference _ _ parent) path ordinal = do
+    -> ConjunctionProjection -> FormationConstruction scope origin m (FormationWitness scope origin)
+directFormationEvidence charge key (FormationHypothesisReference _ parent) path = do
     reference <- inFormationArena (\observe -> arenaProject charge observe parent path)
     let projections = conjunctionProjectionDepth path
         cost = FormationDerivationCost (projections + 1) projections
-    pure (FormationWitness (formationMetadata key cost emptyFormationSummary (Just ordinal)) reference)
+    pure (FormationWitness (formationMetadata key cost emptyFormationSummary) reference)
 
 directFormationCost
     :: DirectFormationSource origin

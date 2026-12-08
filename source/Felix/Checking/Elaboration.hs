@@ -10414,7 +10414,7 @@ recordFormationAllocation projection = State.modify'
 
 chargeFormationWork :: Location -> Natural -> FormationQuery ()
 chargeFormationWork location amount = consumeFormationStatistics location emptyFormationSearchStatistics
-    {formationSearchViewInspections = amount}
+    {formationSearchGeneralInspections = amount}
 
 availableFormationWork :: FormationQuery Word
 availableFormationWork = fromIntegral . min (fromIntegral (maxBound :: Word))
@@ -10540,7 +10540,7 @@ startRegisteredLeafState initialArena prior groupRoots' groupSeeds consumer loca
   where
     consume = consumeFormationStatistics location
     charge amount = State.lift (consume emptyFormationSearchStatistics
-        {formationSearchViewInspections = amount})
+        {formationSearchGeneralInspections = amount})
     elaborate = State.lift . formationElaborate
     report stage = do
         used <- formationSearchInferenceInspections . formationSearchBudgetStatistics <$> State.lift State.get
@@ -10609,14 +10609,20 @@ startRegisteredLeafState initialArena prior groupRoots' groupSeeds consumer loca
             (formationObservationAssertion observation)
         pure (FormationObservation (formationHypothesisProposition root) assertion (formationObservationOrigin observation)
             (evidenceAtomicCount index - batchEnd + offset), (root, path))
-    selectedObservations current postings = fmap catMaybes $ for (Map.toAscList postings)
-        \(position, indexed@(observation, _)) -> do
-            charge 1
-            if notionQueryAdmitsOrigin consumer (formationObservationOrigin observation)
-            then do
-                State.lift (consume emptyFormationSearchStatistics {formationSearchSourceIndexInspections = 1})
-                Just <$> indexedObservation current position indexed
-            else pure Nothing
+    selectObservation current (position, indexed@(observation, _)) = do
+        charge 1
+        if notionQueryAdmitsOrigin consumer (formationObservationOrigin observation)
+        then do
+            State.lift (consume emptyFormationSearchStatistics {formationSearchSourceIndexInspections = 1})
+            Just <$> indexedObservation current position indexed
+        else pure Nothing
+    -- Atomic postings sort by descending batch end, then by written leaf offset.
+    -- Each batch owns a disjoint interval of observation ordinals.
+    firstObservation _ [] = pure Nothing
+    firstObservation current (posting : rest) =
+        selectObservation current posting >>= \case
+            Nothing -> firstObservation current rest
+            found -> pure found
     internAnswer atom exactOnly = do
         initial <- State.get
         let nodes = registeredTerms initial
@@ -11147,7 +11153,7 @@ startRegisteredLeafState initialArena prior groupRoots' groupSeeds consumer loca
                     reference <- construct (prepareFormationHypothesis charge aligned origin)
                     State.modify' (\state -> state {registeredWholeHypotheses = Map.insert source reference roots})
                     pure reference
-            witness <- construct (directPreparedFormationEvidence charge (groundNotionKeyFromFormula formula) root path ordinal)
+            witness <- construct (directFormationEvidence charge (groundNotionKeyFromFormula formula) root path)
             pure (Just (Set.singleton (WholeFormationDependency source ordinal), witness))
     lookupUniversal current identifier = do
         let known = evidenceUniversals (formationScopeEvidence (lexicalFormationScope (elaborationScope current)))
@@ -11305,19 +11311,13 @@ startRegisteredLeafState initialArena prior groupRoots' groupSeeds consumer loca
                     pure identifier) requested
                 charge (FormationTerms.indexWork (Map.size (evidenceExact index))
                     (1 + fromIntegral (length (toList key))))
-                observations <- selectedObservations current (Map.findWithDefault Map.empty key (evidenceExact index))
-                -- Exact eligible local evidence needs no source normalization or
-                -- equality graph. Preserve the ordinary direct-witness ordering and
-                -- charge every comparison before attempting rule search.
-                direct <- foldM (\selected (observation, (root, path)) -> do
-                    let assertion = formationObservationAssertion observation
-                        actual = scopedCoreTerm . SourceTerm.sourceTermOccurrenceCore <$> sourceAssertionAtom assertion
-                    evidence <- construct (directPreparedFormationEvidence charge (groundNotionKeyFromTemplate actual) root
-                        path (formationObservationOrdinal observation))
-                    charge 1
-                    pure (Just (maybe evidence (`preferDirectFormationWitness` evidence) selected))) Nothing observations
-                case direct of
-                    Just evidence -> pure (RegisteredFinished (Right evidence))
+                let postings = Map.findWithDefault Map.empty key (evidenceExact index)
+                firstObservation current (Map.toAscList postings) >>= \case
+                    Just (observation, (root, path)) -> do
+                        let assertion = formationObservationAssertion observation
+                            actual = scopedCoreTerm . SourceTerm.sourceTermOccurrenceCore <$> sourceAssertionAtom assertion
+                        evidence <- construct (directFormationEvidence charge (groundNotionKeyFromTemplate actual) root path)
+                        pure (RegisteredFinished (Right evidence))
                     Nothing -> evaluateRules current Nothing
 
     chargeSelector ConjunctionHere = pure ()
@@ -11737,13 +11737,13 @@ startRegisteredLeafState initialArena prior groupRoots' groupSeeds consumer loca
             charge (fromIntegral (Map.size selected) * FormationTerms.indexWork (Map.size retained) 1)
             pure (Map.union retained selected)) Map.empty
             (Set.toAscList (FormationRule.snapshotHeads snapshot))
-        observations <- selectedObservations current postings
+        observations <- catMaybes <$> traverse (selectObservation current) (Map.toAscList postings)
         State.modify' (\state -> state {registeredSearchObservations = fst <$> observations})
         facts <- for observations \(observation, (root, path)) -> do
             let assertion = formationObservationAssertion observation
-            evidence <- construct (directPreparedFormationEvidence charge
+            evidence <- construct (directFormationEvidence charge
                 (groundNotionKeyFromTemplate (scopedCoreTerm . SourceTerm.sourceTermOccurrenceCore <$> sourceAssertionAtom assertion))
-                root path (formationObservationOrdinal observation))
+                root path)
             (normalizedAssertion, aliasDependencies, normalizedEvidence) <- normalizeObservation aliases assertion evidence
             leaves <- State.gets registeredLeaves
             (row, nextLeaves) <- core (\work -> FormationRows.encodeSourceRow work
